@@ -94,7 +94,8 @@ export const getEffectiveSalariesForMonth = (
   salaries: Salary[],
   settings?: UserSettings | null
 ): Salary[] => {
-  const monthSalaries = salaries.filter((s) => s.referenceMonth === month);
+  const safeSalaries = Array.isArray(salaries) ? salaries : [];
+  const monthSalaries = safeSalaries.filter((s) => s.referenceMonth === month);
 
   // Check if default standardized salary is active in settings
   const hasDefaultSalary = !!(
@@ -103,21 +104,54 @@ export const getEffectiveSalariesForMonth = (
     settings.defaultSalaryActive !== false
   );
 
-  const defaultSalaryItem: Salary | null = hasDefaultSalary
-    ? {
-        id: `std-salary-${month}`,
-        userId: settings!.userId,
-        amount: settings!.defaultSalaryAmount!,
+  let defaultSalaryItem: Salary | null = null;
+  if (hasDefaultSalary) {
+    defaultSalaryItem = {
+      id: `std-salary-${month}`,
+      userId: settings!.userId,
+      amount: settings!.defaultSalaryAmount!,
+      referenceMonth: month,
+      payDate: `${month}-${String(Math.min(28, Math.max(1, settings?.defaultSalaryPayDay || 5))).padStart(2, '0')}`,
+      description: settings?.defaultSalaryDescription || 'Salário Mensal Base (Padrão)',
+      status: settings?.defaultSalaryStatus || 'RECEIVED',
+      isStandardDefault: true,
+      repeatMonthly: true,
+      createdAt: settings?.createdAt || new Date().toISOString(),
+      updatedAt: settings?.updatedAt || new Date().toISOString(),
+    };
+  } else if (safeSalaries.length > 0) {
+    // Procura na lista de salários um salário base ativo recorrente cadastrado pelo usuário
+    const recurringBase =
+      safeSalaries.find(
+        (s) =>
+          s.active !== false &&
+          (s.isStandardDefault ||
+            s.repeatMonthly ||
+            (s.description &&
+              (s.description.toLowerCase().includes('salário mensal') ||
+                s.description.toLowerCase().includes('salario mensal') ||
+                s.description.toLowerCase().includes('salário base') ||
+                s.description.toLowerCase().includes('salario base') ||
+                s.description.toLowerCase().trim() === 'salário' ||
+                s.description.toLowerCase().trim() === 'salario')))
+      ) ||
+      safeSalaries.find((s) => s.active !== false && Number(s.amount) > 0);
+
+    if (recurringBase) {
+      const payDayNum =
+        recurringBase.payDay ||
+        (recurringBase.payDate ? parseInt(recurringBase.payDate.split('-')[2], 10) : 5) ||
+        5;
+      defaultSalaryItem = {
+        ...recurringBase,
+        id: `recurring-salary-${month}-${recurringBase.id}`,
         referenceMonth: month,
-        payDate: `${month}-${String(Math.min(28, Math.max(1, settings?.defaultSalaryPayDay || 5))).padStart(2, '0')}`,
-        description: settings?.defaultSalaryDescription || 'Salário Mensal Base (Padrão)',
-        status: settings?.defaultSalaryStatus || 'RECEIVED',
-        isStandardDefault: true,
+        payDate: `${month}-${String(Math.min(28, Math.max(1, payDayNum))).padStart(2, '0')}`,
         repeatMonthly: true,
-        createdAt: settings?.createdAt || new Date().toISOString(),
-        updatedAt: settings?.updatedAt || new Date().toISOString(),
-      }
-    : null;
+        isStandardDefault: true,
+      };
+    }
+  }
 
   if (monthSalaries.length === 0) {
     return defaultSalaryItem ? [defaultSalaryItem] : [];
@@ -125,7 +159,7 @@ export const getEffectiveSalariesForMonth = (
 
   // If there are specific salary items for this month, check if one of them is already the base/monthly salary
   const hasBaseSalaryInList = monthSalaries.some((s) => {
-    if (s.isStandardDefault || (s.id && s.id.startsWith('std-salary-'))) return true;
+    if (s.isStandardDefault || (s.id && s.id.startsWith('std-salary-')) || (s.id && s.id.startsWith('recurring-salary-'))) return true;
     const desc = (s.description || '').toLowerCase().trim();
     if (
       desc.includes('salário mensal') ||

@@ -95,6 +95,9 @@ export interface Salary {
   status: IncomeStatus;
   isStandardDefault?: boolean; // Indica se é a regra padrão global ou um ajuste de mês
   repeatMonthly?: boolean;
+  active?: boolean;
+  payDay?: number;
+  notes?: string;
   createdAt: string;
   updatedAt: string;
 }
