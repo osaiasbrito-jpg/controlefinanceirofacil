@@ -52,6 +52,7 @@ import {
   getEffectiveIncomesForMonth,
   getEffectiveAbatimentosForMonth,
   calculateMonthInstallmentsAndSingleSummary,
+  isDuplicateExtraIncomeSalary,
 } from '../utils/calculations';
 import { ParsedSpreadsheetItem } from '../utils/excelParser';
 import {
@@ -1103,8 +1104,40 @@ export const FinanceProvider: React.FC<{ children: ReactNode }> = ({ children })
 
   // Effective salaries for selected month (including standardized salary if no specific entry)
   const effectiveSalariesForMonth = useMemo(() => {
-    return getEffectiveSalariesForMonth(selectedMonth, salaries, settings);
-  }, [selectedMonth, salaries, settings]);
+    return getEffectiveSalariesForMonth(selectedMonth, salaries, settings, incomes);
+  }, [selectedMonth, salaries, settings, incomes]);
+
+  // Limpa automaticamente cópias duplicadas antigas de Renda Extra salvas dentro de Salários
+  const cleanedDuplicateSalariesRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    if (!currentUser || isDemoUser || salaries.length === 0 || incomes.length === 0) return;
+
+    const duplicates = salaries.filter((s) => {
+      if (!s?.id || cleanedDuplicateSalariesRef.current.has(s.id)) return false;
+      const monthIncs = getEffectiveIncomesForMonth(s.referenceMonth, incomes);
+      return isDuplicateExtraIncomeSalary(s, monthIncs);
+    });
+
+    if (duplicates.length === 0) return;
+
+    duplicates.forEach((dup) => cleanedDuplicateSalariesRef.current.add(dup.id));
+    const dupIds = duplicates.map((d) => d.id);
+    registerDeletedIds(dupIds);
+    setSalaries((prev) => prev.filter((s) => !dupIds.includes(s.id)));
+
+    (async () => {
+      const token = await getSafeUserToken(currentUser);
+      const effectiveUserId = getEffectiveDatabaseUserId();
+      for (const dup of duplicates) {
+        try {
+          await deleteEntityFromPostgres('salaries', dup.id, effectiveUserId, token);
+        } catch {}
+        try {
+          await deleteDoc(doc(db, 'salaries', dup.id));
+        } catch {}
+      }
+    })();
+  }, [salaries, incomes, currentUser, isDemoUser]);
 
   // Effective extra incomes for selected month (recurring standard + month punctual)
   const effectiveIncomesForMonth = useMemo(() => {

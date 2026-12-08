@@ -89,13 +89,30 @@ export const isIndefiniteExpense = (
  * If no specific salaries exist for this month, but a standard default salary is configured in UserSettings,
  * synthesizes a standard salary entry for this month.
  */
+export const isDuplicateExtraIncomeSalary = (
+  salary: Salary,
+  monthIncomes: ExtraIncome[] = []
+): boolean => {
+  const notes = (salary.notes || '').toLowerCase();
+  const isCopiedExtra = notes.includes('somado ao salário fixo mensal') || notes.includes('lançamento de renda extra');
+  if (!isCopiedExtra) return false;
+  if (monthIncomes.length === 0) return true;
+  return monthIncomes.some(
+    (inc) => Math.abs((Number(inc.amount) || 0) - (Number(salary.amount) || 0)) < 0.01
+  );
+};
+
 export const getEffectiveSalariesForMonth = (
   month: string,
   salaries: Salary[],
-  settings?: UserSettings | null
+  settings?: UserSettings | null,
+  incomes?: ExtraIncome[]
 ): Salary[] => {
   const safeSalaries = Array.isArray(salaries) ? salaries : [];
-  const monthSalaries = safeSalaries.filter((s) => s.referenceMonth === month);
+  const monthIncomes = Array.isArray(incomes) ? getEffectiveIncomesForMonth(month, incomes) : [];
+  const monthSalaries = safeSalaries.filter(
+    (s) => s.referenceMonth === month && !isDuplicateExtraIncomeSalary(s, monthIncomes)
+  );
 
   // Check if default standardized salary is active in settings
   const hasDefaultSalary = !!(
@@ -125,6 +142,7 @@ export const getEffectiveSalariesForMonth = (
       safeSalaries.find(
         (s) =>
           s.active !== false &&
+          !(s.notes || '').toLowerCase().includes('somado ao salário fixo mensal') &&
           (s.isStandardDefault ||
             s.repeatMonthly ||
             (s.description &&
@@ -135,7 +153,12 @@ export const getEffectiveSalariesForMonth = (
                 s.description.toLowerCase().trim() === 'salário' ||
                 s.description.toLowerCase().trim() === 'salario')))
       ) ||
-      safeSalaries.find((s) => s.active !== false && Number(s.amount) > 0);
+      safeSalaries.find(
+        (s) =>
+          s.active !== false &&
+          !(s.notes || '').toLowerCase().includes('somado ao salário fixo mensal') &&
+          Number(s.amount) > 0
+      );
 
     if (recurringBase) {
       const payDayNum =
@@ -296,7 +319,7 @@ export const calculateMonthSummary = (
   abatimentos: Abatimento[] = []
 ): MonthFinancialSummary => {
   // 1. Effective salaries for target referenceMonth (including standardized default if applicable)
-  const monthSalaries = getEffectiveSalariesForMonth(month, salaries, settings);
+  const monthSalaries = getEffectiveSalariesForMonth(month, salaries, settings, incomes);
 
   // 2. Effective extra incomes (recurring standard incomes + month punctual incomes)
   const monthIncomes = getEffectiveIncomesForMonth(month, incomes);

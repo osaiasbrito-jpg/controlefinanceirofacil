@@ -16,7 +16,7 @@ export const IncomeModal: React.FC<IncomeModalProps> = ({
   onClose,
   incomeToEdit,
 }) => {
-  const { selectedMonth, addIncome, updateIncome, addSalary } = useFinance();
+  const { selectedMonth, addIncome, updateIncome } = useFinance();
 
   const [isRecurring, setIsRecurring] = useState(false);
   const [recurrenceDay, setRecurrenceDay] = useState<number>(10);
@@ -27,7 +27,6 @@ export const IncomeModal: React.FC<IncomeModalProps> = ({
   const [origin, setOrigin] = useState('Serviço');
   const [status, setStatus] = useState<IncomeStatus>('RECEIVED');
   const [notes, setNotes] = useState('');
-  const [alsoAddToSalary, setAlsoAddToSalary] = useState(true);
 
   const [saving, setSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -43,7 +42,6 @@ export const IncomeModal: React.FC<IncomeModalProps> = ({
       setOrigin(incomeToEdit.origin || 'Serviço');
       setStatus(incomeToEdit.status);
       setNotes(incomeToEdit.notes || '');
-      setAlsoAddToSalary(false);
     } else {
       setIsRecurring(false);
       setRecurrenceDay(10);
@@ -56,7 +54,6 @@ export const IncomeModal: React.FC<IncomeModalProps> = ({
       setOrigin('Serviço');
       setStatus('RECEIVED');
       setNotes('');
-      setAlsoAddToSalary(true);
     }
     setErrorMsg(null);
   }, [incomeToEdit, isOpen, selectedMonth]);
@@ -112,20 +109,6 @@ export const IncomeModal: React.FC<IncomeModalProps> = ({
           recurrenceDay: isRecurring ? recurrenceDay : undefined,
           notes: notes.trim(),
         });
-
-        // Se marcado, soma também como Salário Mensal Fixo deste mês
-        if (alsoAddToSalary && addSalary) {
-          const payDayNumber = parseInt(effectiveDate.substring(8, 10), 10) || 10;
-          const salaryMonth = targetRefMonth === 'ALL' ? (selectedMonth || getCurrentMonth()) : targetRefMonth;
-          await addSalary({
-            description: `Salário - ${origin} (${description.trim()})`,
-            amount: numAmount,
-            referenceMonth: salaryMonth,
-            payDate: `${salaryMonth}-${String(Math.min(28, Math.max(1, payDayNumber))).padStart(2, '0')}`,
-            status,
-            notes: `Lançamento de Renda Extra (${origin}) somado ao Salário Fixo Mensal. ${notes.trim()}`.trim(),
-          });
-        }
       }
       onClose();
     } catch (err: any) {
@@ -369,23 +352,8 @@ export const IncomeModal: React.FC<IncomeModalProps> = ({
           </div>
 
           {!incomeToEdit && (
-            <div className="p-3.5 bg-emerald-50/70 border border-emerald-200/80 rounded-2xl">
-              <label className="flex items-start gap-2.5 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={alsoAddToSalary}
-                  onChange={(e) => setAlsoAddToSalary(e.target.checked)}
-                  className="mt-0.5 rounded-md border-emerald-300 text-emerald-600 focus:ring-emerald-500 w-4 h-4 cursor-pointer"
-                />
-                <div>
-                  <span className="text-xs font-extrabold text-emerald-950 block">
-                    Somar também ao Salário Mensal Fixo deste mês
-                  </span>
-                  <span className="text-[11px] text-emerald-700/90 leading-tight block mt-0.5">
-                    Entra diretamente na soma do valor ganho no mês junto aos salários.
-                  </span>
-                </div>
-              </label>
+            <div className="p-3 bg-emerald-50/60 border border-emerald-200/70 rounded-2xl text-[11px] text-emerald-800 font-medium">
+              Esta renda extra será somada automaticamente à <strong>Receita Total</strong> do mês junto ao seu salário, sem duplicar lançamentos.
             </div>
           )}
 
