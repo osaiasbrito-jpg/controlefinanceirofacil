@@ -1246,16 +1246,68 @@ export const FinanceProvider: React.FC<{ children: ReactNode }> = ({ children })
     return docRef.id;
   };
 
+  const isVirtualSalaryId = (salaryId?: string) =>
+    Boolean(salaryId && (salaryId.startsWith('std-salary-') || salaryId.startsWith('recurring-salary-')));
+
   const updateSalary = async (id: string, data: Partial<Salary>): Promise<void> => {
     const nowIso = new Date().toISOString();
+    if (isVirtualSalaryId(id)) {
+      const virtualSal = effectiveSalariesForMonth.find((s) => s.id === id);
+      const month =
+        data.referenceMonth ||
+        virtualSal?.referenceMonth ||
+        (id.startsWith('std-salary-')
+          ? id.replace('std-salary-', '')
+          : id.slice('recurring-salary-'.length, 'recurring-salary-'.length + 7));
+      await addSalary({
+        amount: data.amount ?? virtualSal?.amount ?? settings?.defaultSalaryAmount ?? 0,
+        payDate:
+          data.payDate ??
+          virtualSal?.payDate ??
+          `${month}-${String(settings?.defaultSalaryPayDay || 5).padStart(2, '0')}`,
+        referenceMonth: month,
+        description:
+          data.description ??
+          virtualSal?.description ??
+          settings?.defaultSalaryDescription ??
+          'Salário Mensal Base (Padrão)',
+        status: data.status ?? virtualSal?.status ?? 'RECEIVED',
+        isStandardDefault: data.isStandardDefault ?? virtualSal?.isStandardDefault ?? false,
+        repeatMonthly: data.repeatMonthly ?? virtualSal?.repeatMonthly ?? false,
+      });
+      return;
+    }
+
     if (isDemoUser) {
       setSalaries((prev) => prev.map((s) => (s.id === id ? { ...s, ...data, updatedAt: nowIso } : s)));
       return;
     }
-    await updateDoc(doc(db, 'salaries', id), sanitizeData({ ...data, updatedAt: nowIso, serverUpdatedAt: serverTimestamp() }));
+
+    const existing = salaries.find((s) => s.id === id);
+    const mergedPayload = {
+      ...(existing
+        ? {
+            userId: existing.userId,
+            amount: existing.amount,
+            referenceMonth: existing.referenceMonth,
+            payDate: existing.payDate,
+            description: existing.description,
+            status: existing.status,
+            createdAt: existing.createdAt,
+          }
+        : {}),
+      ...data,
+      userId: data.userId || existing?.userId || currentUser?.uid || 'osaiasbrito@gmail.com',
+      updatedAt: nowIso,
+      serverUpdatedAt: serverTimestamp(),
+    };
+
+    await setDoc(doc(db, 'salaries', id), sanitizeData(mergedPayload), { merge: true });
+    setSalaries((prev) => prev.map((s) => (s.id === id ? { ...s, ...data, updatedAt: nowIso } : s)));
   };
 
   const deleteSalary = async (id: string): Promise<void> => {
+    if (isVirtualSalaryId(id)) return;
     registerDeletedIds([id]);
     setSalaries((prev) => prev.filter((s) => s.id !== id && !deletedRecordIdsRef.current.has(s.id)));
     if (isDemoUser || !currentUser) return;
@@ -1273,15 +1325,25 @@ export const FinanceProvider: React.FC<{ children: ReactNode }> = ({ children })
 
   const toggleSalaryStatus = async (id: string, currentStatus: 'RECEIVED' | 'PENDING'): Promise<void> => {
     const nextStatus = currentStatus === 'RECEIVED' ? 'PENDING' : 'RECEIVED';
-    // If it's a virtual standard salary (id starts with std-salary-)
-    if (id.startsWith('std-salary-')) {
-      const month = id.replace('std-salary-', '');
+    // If it's a virtual standard/recurring salary (id starts with std-salary- or recurring-salary-)
+    if (isVirtualSalaryId(id)) {
+      const virtualSal = effectiveSalariesForMonth.find((s) => s.id === id);
+      const month =
+        virtualSal?.referenceMonth ||
+        (id.startsWith('std-salary-')
+          ? id.replace('std-salary-', '')
+          : id.slice('recurring-salary-'.length, 'recurring-salary-'.length + 7));
       // Create a real salary entry for this month with the toggled status
       await addSalary({
-        amount: settings?.defaultSalaryAmount || 0,
-        payDate: `${month}-${String(settings?.defaultSalaryPayDay || 5).padStart(2, '0')}`,
+        amount: virtualSal?.amount ?? settings?.defaultSalaryAmount ?? 0,
+        payDate:
+          virtualSal?.payDate ||
+          `${month}-${String(settings?.defaultSalaryPayDay || 5).padStart(2, '0')}`,
         referenceMonth: month,
-        description: settings?.defaultSalaryDescription || 'Salário Mensal Base (Padrão)',
+        description:
+          virtualSal?.description ||
+          settings?.defaultSalaryDescription ||
+          'Salário Mensal Base (Padrão)',
         status: nextStatus,
         isStandardDefault: true,
         repeatMonthly: true,
@@ -1312,7 +1374,7 @@ export const FinanceProvider: React.FC<{ children: ReactNode }> = ({ children })
 
     // Também sincroniza o valor com registros de salário base existentes do usuário
     const baseSalaries = salaries.filter((s) => {
-      if (s.id.startsWith('std-salary-')) return false;
+      if (isVirtualSalaryId(s.id)) return false;
       if (s.isStandardDefault) return true;
       const desc = (s.description || '').toLowerCase().trim();
       return desc.includes('salário mensal') || desc.includes('salario mensal') || desc === 'salário' || desc === 'salario';

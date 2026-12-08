@@ -29,9 +29,12 @@ export const SalaryModal: React.FC<SalaryModalProps> = ({
   const [saving, setSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
+  const isVirtualSalaryId = (id?: string) =>
+    Boolean(id && (id.startsWith('std-salary-') || id.startsWith('recurring-salary-')));
+
   useEffect(() => {
     if (salaryToEdit) {
-      const isStd = salaryToEdit.isStandardDefault || (salaryToEdit.id && salaryToEdit.id.startsWith('std-salary-')) || false;
+      const isStd = salaryToEdit.isStandardDefault || isVirtualSalaryId(salaryToEdit.id) || false;
       setIsStandard(isStd);
       setAmount(salaryToEdit.amount);
       setPayDate(salaryToEdit.payDate || getCurrentDate());
@@ -76,6 +79,8 @@ export const SalaryModal: React.FC<SalaryModalProps> = ({
 
     setSaving(true);
     try {
+      const isEditingRealDoc = Boolean(salaryToEdit && !isVirtualSalaryId(salaryToEdit.id));
+
       if (isStandard) {
         // Update user settings default salary
         await setDefaultSalary({
@@ -87,7 +92,7 @@ export const SalaryModal: React.FC<SalaryModalProps> = ({
         });
 
         // Also if salaryToEdit exists and is a real document, update it
-        if (salaryToEdit && !salaryToEdit.id.startsWith('std-salary-')) {
+        if (isEditingRealDoc && salaryToEdit) {
           await updateSalary(salaryToEdit.id, {
             amount: numAmount,
             payDate: `${referenceMonth}-${String(payDay || 5).padStart(2, '0')}`,
@@ -100,7 +105,7 @@ export const SalaryModal: React.FC<SalaryModalProps> = ({
         }
       } else {
         // Specific month adjustment
-        if (salaryToEdit && !salaryToEdit.id.startsWith('std-salary-')) {
+        if (isEditingRealDoc && salaryToEdit) {
           await updateSalary(salaryToEdit.id, {
             amount: numAmount,
             payDate,
