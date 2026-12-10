@@ -910,6 +910,7 @@ export async function updateExpenseInPostgresRepo(id: string, data: Partial<any>
     updateData.creditCardName = (data.creditCardName || data.cardName) ? String(data.creditCardName || data.cardName) : null;
   }
   if (data.notes !== undefined) updateData.notes = data.notes ? String(data.notes) : null;
+  if (data.isRecurring !== undefined) updateData.isRecurring = Boolean(data.isRecurring);
 
   const result = await db
     .update(expenses)

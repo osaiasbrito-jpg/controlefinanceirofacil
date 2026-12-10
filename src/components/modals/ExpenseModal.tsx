@@ -13,9 +13,11 @@ import {
   Layers,
   ArrowRight,
   Sparkles,
+  Repeat,
 } from 'lucide-react';
 import { Expense, PaymentMethod, ExpenseStatus } from '../../types';
 import { useFinance } from '../../context/FinanceContext';
+import { isRecurringSingleOrIndefiniteExpense } from '../../utils/calculations';
 import {
   getCurrentDate,
   getCurrentMonth,
@@ -58,6 +60,7 @@ export const ExpenseModal: React.FC<ExpenseModalProps> = ({
   const [cardId, setCardId] = useState('');
   const [status, setStatus] = useState<ExpenseStatus>('PENDENTE');
   const [notes, setNotes] = useState('');
+  const [isRecurring, setIsRecurring] = useState(false);
   const [updateAllInstallments, setUpdateAllInstallments] = useState(true);
 
   // Value Entry Mode: Total or Parcel Value
@@ -162,6 +165,7 @@ export const ExpenseModal: React.FC<ExpenseModalProps> = ({
 
       setStatus(expenseToEdit.status);
       setNotes(expenseToEdit.notes || '');
+      setIsRecurring(isRecurringSingleOrIndefiniteExpense(expenseToEdit));
       setInstallmentMode('SINGLE');
       setUpdateAllInstallments(true);
       setStartMonth(expenseToEdit.referenceMonth || selectedMonth || getCurrentMonth());
@@ -177,6 +181,7 @@ export const ExpenseModal: React.FC<ExpenseModalProps> = ({
       setCardId(creditCards[0]?.id || '');
       setStatus('PENDENTE');
       setNotes('');
+      setIsRecurring(false);
       setInstallmentMode('SINGLE');
       setInstallmentCount(2);
       setCustomInstallments('');
@@ -262,6 +267,16 @@ export const ExpenseModal: React.FC<ExpenseModalProps> = ({
     const effectiveDay = Math.min(28, Math.max(1, parseInt(dayFromDate, 10)));
     const targetDate = `${startMonth}-${String(effectiveDay).padStart(2, '0')}`;
 
+    const isFixedInstallmentEdit = Boolean(
+      expenseToEdit &&
+      expenseToEdit.isInstallment &&
+      expenseToEdit.totalInstallments &&
+      expenseToEdit.totalInstallments > 1
+    );
+    const normalizedNotes = !isRecurring && !isFixedInstallmentEdit
+      ? notes.replace(/despesa recorrente/gi, '').trim()
+      : notes.trim();
+
     setSaving(true);
     try {
       if (expenseToEdit) {
@@ -285,7 +300,8 @@ export const ExpenseModal: React.FC<ExpenseModalProps> = ({
                 ? selectedCard?.name || expenseToEdit.cardName || 'Cartão de Crédito'
                 : effectivePaymentMethod,
             status,
-            notes: notes.trim(),
+            isRecurring: isFixedInstallmentEdit ? Boolean(expenseToEdit.isRecurring) : isRecurring,
+            notes: normalizedNotes,
           },
           updateAllInstallments
         );
@@ -334,7 +350,8 @@ export const ExpenseModal: React.FC<ExpenseModalProps> = ({
           cardId: effectivePaymentMethod === 'CARTAO_CREDITO' ? cardId : undefined,
           cardName: effectivePaymentMethod === 'CARTAO_CREDITO' ? cardName : effectivePaymentMethod,
           status,
-          notes: notes.trim(),
+          isRecurring,
+          notes: normalizedNotes,
         });
       }
 
@@ -537,6 +554,56 @@ export const ExpenseModal: React.FC<ExpenseModalProps> = ({
                   />
                 </div>
               )}
+            </div>
+          )}
+
+          {/* Recorrência para Compras à Vista (Não Recorrente vs Recorrente, ex: Selfit) */}
+          {((!expenseToEdit && installmentMode === 'SINGLE') ||
+            (expenseToEdit && (!expenseToEdit.isInstallment || !expenseToEdit.totalInstallments || expenseToEdit.totalInstallments <= 1))) && (
+            <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-2xl flex flex-col gap-2">
+              <div className="flex items-center justify-between gap-2">
+                <label className="text-xs font-bold text-slate-700 uppercase tracking-wider flex items-center gap-1.5">
+                  <Repeat className="w-3.5 h-3.5 text-sky-600" />
+                  Frequência da Compra à Vista
+                </label>
+                <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${
+                  isRecurring
+                    ? 'bg-sky-50 text-sky-700 border-sky-200'
+                    : 'bg-teal-50 text-teal-700 border-teal-200'
+                }`}>
+                  {isRecurring ? 'Recorrente (Fixa)' : 'Não Recorrente (Pontual)'}
+                </span>
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setIsRecurring(false)}
+                  className={`p-2.5 rounded-xl border text-left transition-all cursor-pointer ${
+                    !isRecurring
+                      ? 'bg-white border-teal-500 ring-2 ring-teal-500/20 shadow-2xs'
+                      : 'bg-white/60 border-slate-200 hover:bg-white text-slate-600'
+                  }`}
+                >
+                  <span className="text-xs font-bold text-slate-900 block">Não Recorrente</span>
+                  <span className="text-[10px] text-slate-500 leading-tight block mt-0.5">
+                    Compra pontual — pode não se repetir no próximo mês
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setIsRecurring(true)}
+                  className={`p-2.5 rounded-xl border text-left transition-all cursor-pointer ${
+                    isRecurring
+                      ? 'bg-white border-sky-500 ring-2 ring-sky-500/20 shadow-2xs'
+                      : 'bg-white/60 border-slate-200 hover:bg-white text-slate-600'
+                  }`}
+                >
+                  <span className="text-xs font-bold text-slate-900 block">Recorrente / Fixa</span>
+                  <span className="text-[10px] text-slate-500 leading-tight block mt-0.5">
+                    Ex: Selfit, assinaturas — repete todo mês
+                  </span>
+                </button>
+              </div>
             </div>
           )}
 

@@ -280,20 +280,28 @@ export interface MonthInstallmentsAndSingleSummary {
   lastInstallmentsTotal: number;
   lastInstallmentsCount: number;
   lastInstallments: Expense[];
-  // Compras à vista (geral)
+  // Compras à vista não-recorrentes (pontuais — podem não se repetir no mês seguinte)
   singleExpensesTotal: number;
   singleExpensesCount: number;
   singleExpenses: Expense[];
-  // Compras à vista no cartão de crédito
+  // Compras à vista no cartão de crédito (não-recorrentes)
   singleCardExpensesTotal: number;
   singleCardExpensesCount: number;
-  // Compras à vista em outros métodos (Pix, Boleto, Débito, Dinheiro, etc.)
+  // Compras à vista em outros métodos (Pix, Boleto, Débito, Dinheiro, etc.) (não-recorrentes)
   singleOtherExpensesTotal: number;
   singleOtherExpensesCount: number;
-  // Total combinado (Parcelas + Compras à vista)
+  // Compras à vista / contínuas recorrentes (fixas mensais, ex: Selfit, assinaturas, aluguel)
+  recurringSingleExpensesTotal: number;
+  recurringSingleExpensesCount: number;
+  recurringSingleExpenses: Expense[];
+  recurringSingleCardExpensesTotal?: number;
+  recurringSingleCardExpensesCount?: number;
+  recurringSingleOtherExpensesTotal?: number;
+  recurringSingleOtherExpensesCount?: number;
+  // Total combinado (Últimas Parcelas + Compras à vista não-recorrentes)
   combinedTotal: number;
   combinedCount: number;
-  // Total de despesas não-recorrentes (Últimas Parcelas + Compras à Vista)
+  // Total de despesas não-recorrentes (Últimas Parcelas + Compras à Vista Não-Recorrentes)
   nonRecurringTotal?: number;
   nonRecurringCount?: number;
 }
@@ -359,7 +367,7 @@ export interface ExpenseFilters {
   paymentMethod: string; // 'ALL' or specific
   cardId: string; // 'ALL' or specific
   status: string; // 'ALL' | 'PAGA' | 'PENDENTE'
-  installmentType?: 'ALL' | 'A_VISTA' | 'PARCELADA';
+  installmentType?: 'ALL' | 'A_VISTA' | 'A_VISTA_NAO_RECORRENTE' | 'A_VISTA_RECORRENTE' | 'PARCELADA';
   minAmount?: number;
   maxAmount?: number;
 }
@@ -443,9 +451,12 @@ export interface AiQuickQueryParams {
   lastInstallmentsCount: number;
   combinedCount: number;
   allInstallmentsCount: number;
+  recurringSingleExpensesTotal?: number;
+  recurringSingleExpensesCount?: number;
   singleExpenses: AiRelevantExpense[];
   lastInstallments: AiRelevantExpense[];
   allInstallments: AiRelevantExpense[];
+  recurringSingleExpenses?: AiRelevantExpense[];
   allExpenses?: AiRelevantExpense[];
   totalExpenses?: number;
   totalRevenue?: number;

@@ -111,6 +111,7 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
       }));
 
     const mappedSingle = mapExpenses(currentMonthData.singleExpenses);
+    const mappedRecurringSingle = mapExpenses(currentMonthData.recurringSingleExpenses || []);
     const mappedLast = mapExpenses(currentMonthData.lastInstallments);
     const mappedAll = mapExpenses(currentMonthData.allInstallments);
     const mappedAllExpenses = mapExpenses(currentMonthExpenses);
@@ -131,7 +132,10 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
         lastInstallmentsCount: currentMonthData.lastInstallmentsCount,
         combinedCount: currentMonthData.combinedCount,
         allInstallmentsCount: currentMonthData.allInstallmentsCount,
+        recurringSingleExpensesTotal: currentMonthData.recurringSingleExpensesTotal || 0,
+        recurringSingleExpensesCount: currentMonthData.recurringSingleExpensesCount || 0,
         singleExpenses: mappedSingle,
+        recurringSingleExpenses: mappedRecurringSingle,
         lastInstallments: mappedLast,
         allInstallments: mappedAll,
         allExpenses: mappedAllExpenses,

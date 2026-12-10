@@ -53,6 +53,7 @@ import {
   getEffectiveAbatimentosForMonth,
   calculateMonthInstallmentsAndSingleSummary,
   isDuplicateExtraIncomeSalary,
+  isRecurringSingleOrIndefiniteExpense,
 } from '../utils/calculations';
 import { ParsedSpreadsheetItem } from '../utils/excelParser';
 import {
@@ -1240,11 +1241,14 @@ export const FinanceProvider: React.FC<{ children: ReactNode }> = ({ children })
           isExpenseMatchingCard(e, filters.cardId, '', creditCards, categories, installmentPurchases);
         if (!cardMatch) return false;
       }
-      // Installment type filter (ALL | A_VISTA | PARCELADA)
+      // Installment type filter (ALL | A_VISTA | A_VISTA_NAO_RECORRENTE | A_VISTA_RECORRENTE | PARCELADA)
       if (filters.installmentType && filters.installmentType !== 'ALL') {
         const isInstallment = Boolean(e.isInstallment && e.totalInstallments && e.totalInstallments > 1);
+        const isRecurringSingle = !isInstallment && isRecurringSingleOrIndefiniteExpense(e, installmentPurchases);
         if (filters.installmentType === 'PARCELADA' && !isInstallment) return false;
         if (filters.installmentType === 'A_VISTA' && isInstallment) return false;
+        if (filters.installmentType === 'A_VISTA_NAO_RECORRENTE' && (isInstallment || isRecurringSingle)) return false;
+        if (filters.installmentType === 'A_VISTA_RECORRENTE' && (isInstallment || !isRecurringSingle)) return false;
       }
       // Status filter
       if (filters.status !== 'ALL') {

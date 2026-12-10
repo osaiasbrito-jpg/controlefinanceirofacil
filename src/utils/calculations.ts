@@ -596,7 +596,49 @@ export const generateInstallmentsPlan = (
 };
 
 /**
- * Calculates summary of final installments (últimas parcelas) and single / à vista expenses for a selected month,
+ * Checks whether an expense is a recurring monthly/continuous expense (e.g., Selfit, assinaturas, contas fixas)
+ * as opposed to a one-time / non-recurring single purchase.
+ */
+export const isRecurringSingleOrIndefiniteExpense = (
+  expense: Partial<Expense>,
+  installmentPurchases: InstallmentPurchase[] = []
+): boolean => {
+  if (!expense) return false;
+
+  // Fixed-term installments (ex: 2/10, 5/5) are parceladas, not recurring à vista
+  if (expense.isInstallment && expense.totalInstallments && expense.totalInstallments > 1) {
+    return false;
+  }
+
+  // 1. Continuous indefinite subscriptions / recurring bills
+  if (isIndefiniteExpense(expense, installmentPurchases)) {
+    return true;
+  }
+
+  // 2. Explicit recurring flag
+  if (expense.isRecurring === true || (expense.isRecurring as any) === 'true') {
+    return true;
+  }
+
+  // 3. Legacy/imported expenses flagged via notes (e.g. "Despesa recorrente")
+  const notes = (expense.notes || '').toLowerCase();
+  if (
+    notes.includes('despesa recorrente') ||
+    notes.includes('gasto recorrente') ||
+    notes.includes('recorrência mensal') ||
+    notes.includes('recorrencia mensal') ||
+    notes.includes('assinatura contínua') ||
+    notes.includes('assinatura continua')
+  ) {
+    return true;
+  }
+
+  return false;
+};
+
+/**
+ * Calculates summary of final installments (últimas parcelas), non-recurring single / à vista expenses,
+ * and recurring à vista / continuous expenses for a selected month,
  * as well as the combined non-recurring total that will be released from future months' budgets.
  */
 export const calculateMonthInstallmentsAndSingleSummary = (
@@ -622,36 +664,41 @@ export const calculateMonthInstallmentsAndSingleSummary = (
     (e) => Boolean(e) && (e.referenceMonth || (e.date ? e.date.substring(0, 7) : '')) === referenceMonth
   );
 
-  // 1. Todas as Parcelas do Mês (ativas)
+  // 1. Todas as Parcelas do Mês (ativas com prazo definido)
   const allInstallments: Expense[] = [];
 
   // 2. Últimas Parcelas (Finalizam neste mês)
   // Despesas parceladas com prazo fixo onde o número da parcela é igual ao total de parcelas (ex: 4/4, 6/6, 12/12)
   const lastInstallments: Expense[] = [];
 
-  // 3. Compras à Vista (Pagas em 1x / sem parcelamento)
+  // 3. Compras à Vista NÃO-Recorrentes (Pontuais — podem não se repetir no mês seguinte)
   const singleExpenses: Expense[] = [];
 
+  // 4. Compras à Vista / Contínuas RECORRENTES (Ex: Selfit, Amazon Music, Aluguel, Internet — se repetem mensalmente)
+  const recurringSingleExpenses: Expense[] = [];
+
   for (const exp of monthExpenses) {
-    // 1. Despesas indeterminadas / assinaturas contínuas são recorrentes por definição e NUNCA entram em Compras à Vista nem na Soma Total Não-Recorrente
+    // 1. Despesas indeterminadas / assinaturas contínuas ou recorrentes marcadas
     if (isIndefiniteExpense(exp, safePurchases)) {
+      recurringSingleExpenses.push(exp);
       continue;
     }
 
-    // 2. Se for despesa parcelada (isInstallment):
+    // 2. Se for despesa parcelada com prazo definido (isInstallment):
     if (exp.isInstallment) {
       if (exp.totalInstallments && exp.totalInstallments > 1) {
         allInstallments.push(exp);
         if (exp.installmentNumber === exp.totalInstallments) {
           lastInstallments.push(exp);
         }
+        continue;
       }
-      // IMPORTANTE: Parcelas sem total fixo ou indeterminadas NUNCA caem em Compras à Vista
-      continue;
     }
 
-    // 3. Apenas despesas que comprovadamente NÃO são parceladas e NÃO são fixas/recorrentes
-    if (!exp.isRecurring) {
+    // 3. Separação clara entre À Vista Recorrente (fixa/mensal, ex: Selfit) vs À Vista Não-Recorrente (pontual)
+    if (isRecurringSingleOrIndefiniteExpense(exp, safePurchases)) {
+      recurringSingleExpenses.push(exp);
+    } else {
       singleExpenses.push(exp);
     }
   }
@@ -665,29 +712,33 @@ export const calculateMonthInstallmentsAndSingleSummary = (
   const singleExpensesTotal = singleExpenses.reduce((acc, curr) => acc + (curr.amount || 0), 0);
   const singleExpensesCount = singleExpenses.length;
 
-  const singleCardExpenses = singleExpenses.filter(
-    (e) =>
-      e.paymentMethod === 'CARTAO_CREDITO' &&
-      !isPixExpense(e) &&
-      !isBoletoExpense(e) &&
-      !isDebitExpense(e) &&
-      !isCashExpense(e)
-  );
+  const isCardPayment = (e: Expense) =>
+    e.paymentMethod === 'CARTAO_CREDITO' &&
+    !isPixExpense(e) &&
+    !isBoletoExpense(e) &&
+    !isDebitExpense(e) &&
+    !isCashExpense(e);
+
+  const singleCardExpenses = singleExpenses.filter(isCardPayment);
   const singleCardExpensesTotal = singleCardExpenses.reduce((acc, curr) => acc + (curr.amount || 0), 0);
   const singleCardExpensesCount = singleCardExpenses.length;
 
-  const singleOtherExpenses = singleExpenses.filter(
-    (e) =>
-      e.paymentMethod !== 'CARTAO_CREDITO' ||
-      isPixExpense(e) ||
-      isBoletoExpense(e) ||
-      isDebitExpense(e) ||
-      isCashExpense(e)
-  );
+  const singleOtherExpenses = singleExpenses.filter((e) => !isCardPayment(e));
   const singleOtherExpensesTotal = singleOtherExpenses.reduce((acc, curr) => acc + (curr.amount || 0), 0);
   const singleOtherExpensesCount = singleOtherExpenses.length;
 
-  // Soma Total Não-Recorrente: Gastos pontuais deste mês que NÃO se repetem no próximo mês (Últimas Parcelas + Compras à Vista)
+  const recurringSingleExpensesTotal = recurringSingleExpenses.reduce((acc, curr) => acc + (curr.amount || 0), 0);
+  const recurringSingleExpensesCount = recurringSingleExpenses.length;
+
+  const recurringSingleCardExpenses = recurringSingleExpenses.filter(isCardPayment);
+  const recurringSingleCardExpensesTotal = recurringSingleCardExpenses.reduce((acc, curr) => acc + (curr.amount || 0), 0);
+  const recurringSingleCardExpensesCount = recurringSingleCardExpenses.length;
+
+  const recurringSingleOtherExpenses = recurringSingleExpenses.filter((e) => !isCardPayment(e));
+  const recurringSingleOtherExpensesTotal = recurringSingleOtherExpenses.reduce((acc, curr) => acc + (curr.amount || 0), 0);
+  const recurringSingleOtherExpensesCount = recurringSingleOtherExpenses.length;
+
+  // Soma Total Não-Recorrente: Gastos pontuais deste mês que NÃO se repetem no próximo mês (Últimas Parcelas + Compras à Vista Não-Recorrentes)
   const nonRecurringTotal = lastInstallmentsTotal + singleExpensesTotal;
   const nonRecurringCount = lastInstallmentsCount + singleExpensesCount;
   const combinedTotal = nonRecurringTotal;
@@ -708,6 +759,13 @@ export const calculateMonthInstallmentsAndSingleSummary = (
     singleCardExpensesCount,
     singleOtherExpensesTotal,
     singleOtherExpensesCount,
+    recurringSingleExpensesTotal,
+    recurringSingleExpensesCount,
+    recurringSingleExpenses,
+    recurringSingleCardExpensesTotal,
+    recurringSingleCardExpensesCount,
+    recurringSingleOtherExpensesTotal,
+    recurringSingleOtherExpensesCount,
     combinedTotal,
     combinedCount,
     nonRecurringTotal,

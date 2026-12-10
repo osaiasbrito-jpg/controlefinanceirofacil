@@ -33,6 +33,7 @@ import {
   X,
   CheckSquare,
   Square,
+  Repeat,
 } from 'lucide-react';
 import { useFinance } from '../context/FinanceContext';
 import { Expense, PaymentMethod, InstallmentPurchase } from '../types';
@@ -54,7 +55,11 @@ import {
   isExpenseMatchingPaymentMethod,
   resolveEffectivePaymentMethod,
 } from '../utils/cardUtils';
-import { isAbatimentoMatchingCard, isAbatimentoMatchingPaymentMethod } from '../utils/calculations';
+import {
+  isAbatimentoMatchingCard,
+  isAbatimentoMatchingPaymentMethod,
+  isRecurringSingleOrIndefiniteExpense,
+} from '../utils/calculations';
 import { ConfirmDeleteModal } from './modals/ConfirmDeleteModal';
 import { NonRecurringExpensesSummary } from './NonRecurringExpensesSummary';
 import { IndefiniteEndingAlerts } from './IndefiniteEndingAlerts';
@@ -94,6 +99,7 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
     resetFilters,
     filteredExpenses,
     toggleExpenseStatus,
+    updateExpense,
     deleteExpense,
     deleteMultipleExpenses,
     updateMultipleExpensesStatus,
@@ -848,12 +854,13 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
         </div>
       </div>
 
-      {/* Resumo de Compras Parceladas e Compras à Vista (Não-Recorrentes) */}
+      {/* Resumo de Compras Parceladas e Compras à Vista (Não-Recorrentes vs Recorrentes) */}
       <NonRecurringExpensesSummary
         summary={monthInstallmentsAndSingleSummary}
         onFilterByAllInstallments={() => setFilters((p) => ({ ...p, installmentType: 'PARCELADA' }))}
         onFilterByLastInstallments={() => setFilters((p) => ({ ...p, installmentType: 'PARCELADA' }))}
-        onFilterBySingleExpenses={() => setFilters((p) => ({ ...p, installmentType: 'A_VISTA' }))}
+        onFilterBySingleExpenses={() => setFilters((p) => ({ ...p, installmentType: 'A_VISTA_NAO_RECORRENTE' }))}
+        onFilterByRecurringSingleExpenses={() => setFilters((p) => ({ ...p, installmentType: 'A_VISTA_RECORRENTE' }))}
         onOpenAiAssistant={onOpenAiModal}
       />
 
@@ -1185,14 +1192,16 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
                 onChange={(e) =>
                   setFilters((p) => ({
                     ...p,
-                    installmentType: e.target.value as 'ALL' | 'A_VISTA' | 'PARCELADA',
+                    installmentType: e.target.value as 'ALL' | 'A_VISTA' | 'A_VISTA_NAO_RECORRENTE' | 'A_VISTA_RECORRENTE' | 'PARCELADA',
                   }))
                 }
                 className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-medium cursor-pointer"
               >
                 <option value="ALL">Todas (À Vista e Parceladas)</option>
                 <option value="PARCELADA">Apenas Compras Parceladas</option>
-                <option value="A_VISTA">Apenas Compras à Vista</option>
+                <option value="A_VISTA_NAO_RECORRENTE">À Vista Não-Recorrentes (Pontuais)</option>
+                <option value="A_VISTA_RECORRENTE">À Vista Recorrentes / Fixas (Ex: Selfit)</option>
+                <option value="A_VISTA">Todas Compras à Vista</option>
               </select>
             </div>
           </div>
@@ -1280,7 +1289,7 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
             </button>
 
             {/* Quick Installment / Single Filter Pills */}
-            <div className="flex items-center gap-1 bg-slate-200/60 p-0.5 rounded-xl border border-slate-200 ml-1">
+            <div className="flex items-center gap-1 bg-slate-200/60 p-0.5 rounded-xl border border-slate-200 ml-1 flex-wrap">
               <button
                 type="button"
                 onClick={() => setFilters((p) => ({ ...p, installmentType: 'ALL' }))}
@@ -1308,16 +1317,29 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
               </button>
               <button
                 type="button"
-                onClick={() => setFilters((p) => ({ ...p, installmentType: 'A_VISTA' }))}
+                onClick={() => setFilters((p) => ({ ...p, installmentType: 'A_VISTA_NAO_RECORRENTE' }))}
                 className={`px-2.5 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer flex items-center gap-1 ${
-                  filters.installmentType === 'A_VISTA'
+                  filters.installmentType === 'A_VISTA_NAO_RECORRENTE'
                     ? 'bg-teal-600 text-white shadow-2xs'
                     : 'text-slate-600 hover:text-teal-700'
                 }`}
-                title="Exibir apenas compras à vista"
+                title="Exibir apenas compras à vista não-recorrentes (pontuais que podem não se repetir)"
               >
                 <Receipt className="w-3 h-3" />
-                <span>À Vista</span>
+                <span>À Vista Não-Recorrentes</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setFilters((p) => ({ ...p, installmentType: 'A_VISTA_RECORRENTE' }))}
+                className={`px-2.5 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer flex items-center gap-1 ${
+                  filters.installmentType === 'A_VISTA_RECORRENTE'
+                    ? 'bg-sky-600 text-white shadow-2xs'
+                    : 'text-slate-600 hover:text-sky-700'
+                }`}
+                title="Exibir apenas compras à vista recorrentes / fixas (ex: Selfit, assinaturas)"
+              >
+                <Repeat className="w-3 h-3" />
+                <span>À Vista Recorrentes</span>
               </button>
             </div>
           </div>
@@ -1329,18 +1351,28 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
                   className={`text-xs font-bold px-3 py-1 rounded-xl border flex items-center gap-1.5 shadow-xs ${
                     filters.installmentType === 'PARCELADA'
                       ? 'text-indigo-800 bg-indigo-50 border-indigo-200'
+                      : filters.installmentType === 'A_VISTA_RECORRENTE'
+                      ? 'text-sky-800 bg-sky-50 border-sky-200'
                       : 'text-teal-800 bg-teal-50 border-teal-200'
                   }`}
                 >
                   {filters.installmentType === 'PARCELADA' ? (
                     <Layers className="w-3.5 h-3.5 text-indigo-600" />
+                  ) : filters.installmentType === 'A_VISTA_RECORRENTE' ? (
+                    <Repeat className="w-3.5 h-3.5 text-sky-600" />
                   ) : (
                     <Receipt className="w-3.5 h-3.5 text-teal-600" />
                   )}
                   <span>
                     Exibindo apenas:{' '}
                     <strong>
-                      {filters.installmentType === 'PARCELADA' ? 'Compras Parceladas' : 'Compras à Vista'}
+                      {filters.installmentType === 'PARCELADA'
+                        ? 'Compras Parceladas'
+                        : filters.installmentType === 'A_VISTA_RECORRENTE'
+                        ? 'À Vista Recorrentes / Fixas'
+                        : filters.installmentType === 'A_VISTA_NAO_RECORRENTE'
+                        ? 'À Vista Não-Recorrentes (Pontuais)'
+                        : 'Compras à Vista'}
                     </strong>{' '}
                     ({displayedExpenses.length})
                   </span>
@@ -1548,10 +1580,39 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
                             >
                               {formatExpenseDisplayTitle(expense)}
                             </span>
-                            {expense.isInstallment && (
+                            {expense.isInstallment && expense.totalInstallments && expense.totalInstallments > 1 ? (
                               <span className="px-1.5 py-0.5 bg-purple-100 text-purple-800 rounded-md text-[10px] font-black border border-purple-200 shrink-0">
                                 {getInstallmentLabel(expense)}
                               </span>
+                            ) : isRecurringSingleOrIndefiniteExpense(expense, installmentPurchases) ? (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  !expense.isIndefinite &&
+                                  updateExpense(expense.id, {
+                                    isRecurring: false,
+                                    notes: (expense.notes || '').replace(/despesa recorrente/gi, '').trim(),
+                                  })
+                                }
+                                className="px-1.5 py-0.5 bg-sky-100 text-sky-800 rounded-md text-[10px] font-bold border border-sky-200 shrink-0 flex items-center gap-1 cursor-pointer"
+                                title={
+                                  expense.isIndefinite
+                                    ? 'Despesa contínua recorrente'
+                                    : 'Despesa recorrente (clique para mudar para Não-Recorrente)'
+                                }
+                              >
+                                <Repeat className="w-2.5 h-2.5" />
+                                <span>Recorrente</span>
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => updateExpense(expense.id, { isRecurring: true })}
+                                className="px-1.5 py-0.5 bg-teal-50 text-teal-800 rounded-md text-[10px] font-bold border border-teal-200 shrink-0 cursor-pointer"
+                                title="Compra à vista pontual / não-recorrente (clique para marcar como Recorrente)"
+                              >
+                                Não Recorrente
+                              </button>
                             )}
                           </div>
                           {expense.notes && (
@@ -1769,10 +1830,39 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
                               <span className={isPaid ? 'line-through text-slate-500' : 'text-slate-900'}>
                                 {formatExpenseDisplayTitle(expense)}
                               </span>
-                              {expense.isInstallment && (
+                              {expense.isInstallment && expense.totalInstallments && expense.totalInstallments > 1 ? (
                                 <span className="px-1.5 py-0.5 bg-purple-100 text-purple-800 rounded-md text-[10px] font-black border border-purple-200 shrink-0">
                                   {getInstallmentLabel(expense)}
                                 </span>
+                              ) : isRecurringSingleOrIndefiniteExpense(expense, installmentPurchases) ? (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    !expense.isIndefinite &&
+                                    updateExpense(expense.id, {
+                                      isRecurring: false,
+                                      notes: (expense.notes || '').replace(/despesa recorrente/gi, '').trim(),
+                                    })
+                                  }
+                                  className="px-1.5 py-0.5 bg-sky-50 hover:bg-sky-100 text-sky-800 rounded-md text-[10px] font-bold border border-sky-200 shrink-0 inline-flex items-center gap-1 cursor-pointer transition-colors"
+                                  title={
+                                    expense.isIndefinite
+                                      ? 'Despesa contínua recorrente'
+                                      : 'Recorrente / Fixa (clique para alternar para Não-Recorrente)'
+                                  }
+                                >
+                                  <Repeat className="w-2.5 h-2.5" />
+                                  <span>Recorrente</span>
+                                </button>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => updateExpense(expense.id, { isRecurring: true })}
+                                  className="px-1.5 py-0.5 bg-teal-50 hover:bg-teal-100 text-teal-800 rounded-md text-[10px] font-bold border border-teal-200 shrink-0 cursor-pointer transition-colors"
+                                  title="À vista Não-Recorrente / Pontual (clique para marcar como Recorrente)"
+                                >
+                                  Não Recorrente
+                                </button>
                               )}
                             </div>
                             {expense.notes && (

@@ -631,7 +631,10 @@ DIRETRIZES DE RESPOSTA:
         lastInstallmentsCount = 0,
         combinedCount = 0,
         allInstallmentsCount = 0,
+        recurringSingleExpensesTotal = 0,
+        recurringSingleExpensesCount = 0,
         singleExpenses = [],
+        recurringSingleExpenses = [],
         lastInstallments = [],
         allInstallments = [],
         allExpenses = [],
@@ -656,7 +659,10 @@ DIRETRIZES DE RESPOSTA:
           lastInstallmentsCount: Number(lastInstallmentsCount) || 0,
           combinedCount: Number(combinedCount) || 0,
           allInstallmentsCount: Number(allInstallmentsCount) || 0,
+          recurringSingleExpensesTotal: Number(recurringSingleExpensesTotal) || 0,
+          recurringSingleExpensesCount: Number(recurringSingleExpensesCount) || 0,
           singleExpenses: Array.isArray(singleExpenses) ? singleExpenses : [],
+          recurringSingleExpenses: Array.isArray(recurringSingleExpenses) ? recurringSingleExpenses : [],
           lastInstallments: Array.isArray(lastInstallments) ? lastInstallments : [],
           allInstallments: Array.isArray(allInstallments) ? allInstallments : [],
           allExpenses: Array.isArray(allExpenses) ? allExpenses : [],
@@ -681,9 +687,9 @@ DIRETRIZES DE RESPOSTA:
       });
 
       const effectiveQuery = customPrompt || (
-        queryType === 'SINGLE' ? 'Qual a soma das compras à vista neste mês?' :
+        queryType === 'SINGLE' ? 'Qual a soma das compras à vista não-recorrentes neste mês?' :
         queryType === 'LAST_INSTALLMENTS' ? 'Qual a soma de últimas parcelas que finalizam neste mês?' :
-        queryType === 'COMBINED' ? 'Qual a soma de últimas parcelas + compras à vista que darão alívio ao próximo mês?' :
+        queryType === 'COMBINED' ? 'Qual a soma de últimas parcelas + compras à vista não-recorrentes que darão alívio ao próximo mês?' :
         queryType === 'ALL_INSTALLMENTS' ? 'Qual o total de parcelas ativas no mês?' :
         'Buscar soma de compras a vista, tanto boletos, pix como cartão de crédito'
       );
@@ -694,9 +700,10 @@ Responda com máxima precisão e clareza em Português do Brasil à consulta sob
 PERGUNTA DO USUÁRIO: "${effectiveQuery}"
 
 DADOS MATEMÁTICOS CONSOLIDADOS DO MÊS (${monthName || month}):
-- Compras/Parcelas à Vista (Boletos + Pix + Débito + Cartão à Vista): R$ ${(Number(singleExpensesTotal) || 0).toFixed(2)} (${singleExpensesCount} despesas)
+- Compras à Vista NÃO-Recorrentes / Pontuais (Boletos + Pix + Débito + Cartão à Vista — podem NÃO se repetir): R$ ${(Number(singleExpensesTotal) || 0).toFixed(2)} (${singleExpensesCount} despesas)
+- Compras à Vista RECORRENTES / Fixas (Ex: Selfit, assinaturas, contas contínuas que SE REPETEM todo mês): R$ ${(Number(recurringSingleExpensesTotal) || 0).toFixed(2)} (${recurringSingleExpensesCount} despesas)
 - Últimas Parcelas que Encerram no Mês: R$ ${(Number(lastInstallmentsTotal) || 0).toFixed(2)} (${lastInstallmentsCount} parcelas finais)
-- Soma de Últimas Parcelas + Compras à Vista (Alívio do Próximo Mês): R$ ${(Number(combinedTotal) || 0).toFixed(2)} (${combinedCount} despesas somadas)
+- Soma Total Não-Recorrente (Últimas Parcelas + À Vista Não-Recorrentes — Alívio Real do Próximo Mês): R$ ${(Number(combinedTotal) || 0).toFixed(2)} (${combinedCount} despesas somadas)
 - Total de Parcelas Ativas no Mês: R$ ${(Number(allInstallmentsTotal) || 0).toFixed(2)} (${allInstallmentsCount} parcelas ativas)
 - Total Geral de Despesas do Mês: R$ ${(Number(totalExpenses) || 0).toFixed(2)}
 - Total de Receitas: R$ ${(Number(totalRevenue) || 0).toFixed(2)}
@@ -708,8 +715,8 @@ ${(Array.isArray(allExpenses) && allExpenses.length > 0 ? allExpenses : singleEx
   .join('\n')}
 
 DIRETRIZES DE RESPOSTA:
-1. Responda exatamente o que o usuário perguntou.
-2. Se a pergunta for sobre "compras à vista", confirme a soma de R$ ${(Number(singleExpensesTotal) || 0).toFixed(2)} (${singleExpensesCount} compras).
+1. Responda exatamente o que o usuário perguntou, separando claramente o que é compra à vista NÃO-recorrente (pontual) do que é recorrente/fixa (ex: Selfit).
+2. Se a pergunta for sobre "compras à vista não-recorrentes" ou "compras à vista", informe R$ ${(Number(singleExpensesTotal) || 0).toFixed(2)} (${singleExpensesCount} pontuais) e mencione separadamente as recorrentes à vista de R$ ${(Number(recurringSingleExpensesTotal) || 0).toFixed(2)} (${recurringSingleExpensesCount} itens).
 3. Se a pergunta for sobre "últimas parcelas", confirme a soma de R$ ${(Number(lastInstallmentsTotal) || 0).toFixed(2)}.
 4. Se a pergunta for sobre "últimas parcelas + compras à vista" ou alívio do mês seguinte, confirme a soma de R$ ${(Number(combinedTotal) || 0).toFixed(2)}.
 5. Mantenha os valores matematicamente corretos em BRL (R$ 0,00).`;
@@ -777,7 +784,12 @@ DIRETRIZES DE RESPOSTA:
       const promptLower = (effectiveQuery || '').toLowerCase();
       let relevantExpenses: any[] = [];
 
-      if (promptLower.includes('vista') || promptLower.includes('única') || promptLower.includes('unica')) {
+      if (
+        (promptLower.includes('recorrente') && !promptLower.includes('não recorrente') && !promptLower.includes('nao recorrente') && !promptLower.includes('não-recorrente')) ||
+        promptLower.includes('fixa')
+      ) {
+        relevantExpenses = recurringSingleExpenses;
+      } else if (promptLower.includes('vista') || promptLower.includes('única') || promptLower.includes('unica')) {
         if (promptLower.includes('última') || promptLower.includes('ultimas') || promptLower.includes('alívio') || promptLower.includes('alivio')) {
           relevantExpenses = [...lastInstallments, ...singleExpenses];
         } else {
@@ -816,7 +828,10 @@ DIRETRIZES DE RESPOSTA:
         lastInstallmentsCount: Number(req.body?.lastInstallmentsCount) || 0,
         combinedCount: Number(req.body?.combinedCount) || 0,
         allInstallmentsCount: Number(req.body?.allInstallmentsCount) || 0,
+        recurringSingleExpensesTotal: Number(req.body?.recurringSingleExpensesTotal) || 0,
+        recurringSingleExpensesCount: Number(req.body?.recurringSingleExpensesCount) || 0,
         singleExpenses: Array.isArray(req.body?.singleExpenses) ? req.body.singleExpenses : [],
+        recurringSingleExpenses: Array.isArray(req.body?.recurringSingleExpenses) ? req.body.recurringSingleExpenses : [],
         lastInstallments: Array.isArray(req.body?.lastInstallments) ? req.body.lastInstallments : [],
         allInstallments: Array.isArray(req.body?.allInstallments) ? req.body.allInstallments : [],
         allExpenses: Array.isArray(req.body?.allExpenses) ? req.body.allExpenses : [],
@@ -1039,7 +1054,10 @@ function generateSmartQuickAnswer(params: {
   lastInstallmentsCount: number;
   combinedCount: number;
   allInstallmentsCount: number;
+  recurringSingleExpensesTotal?: number;
+  recurringSingleExpensesCount?: number;
   singleExpenses: any[];
+  recurringSingleExpenses?: any[];
   lastInstallments: any[];
   allInstallments: any[];
   allExpenses?: any[];
@@ -1058,7 +1076,10 @@ function generateSmartQuickAnswer(params: {
     lastInstallmentsCount,
     combinedCount,
     allInstallmentsCount,
+    recurringSingleExpensesTotal = 0,
+    recurringSingleExpensesCount = 0,
     singleExpenses,
+    recurringSingleExpenses = [],
     lastInstallments,
     allInstallments,
     allExpenses = [],
@@ -1073,40 +1094,64 @@ function generateSmartQuickAnswer(params: {
 
   // Se o usuário fez uma busca específica por texto livre:
   if (promptLower) {
+    // 0. Busca específica sobre despesas recorrentes à vista (ex: Selfit, assinaturas)
+    if (
+      (promptLower.includes('recorrente') && !promptLower.includes('não recorrente') && !promptLower.includes('nao recorrente') && !promptLower.includes('não-recorrente')) ||
+      promptLower.includes('fixa') ||
+      promptLower.includes('selfit')
+    ) {
+      if (promptLower.includes('recorrente') || promptLower.includes('fixa')) {
+        return {
+          title: `Compras à Vista Recorrentes / Fixas em ${monthName}`,
+          highlightValue: recurringSingleExpensesTotal,
+          formattedValue: formatBRL(recurringSingleExpensesTotal),
+          explanation: `Em ${monthName}, há ${recurringSingleExpensesCount} despesa(s) à vista ou contínuas recorrentes (ex: Selfit, assinaturas e contas fixas), totalizando ${formatBRL(recurringSingleExpensesTotal)}. Elas estão separadas das não-recorrentes (${formatBRL(singleExpensesTotal)}) porque se repetem todo mês.`,
+          breakdown: `${recurringSingleExpensesCount} recorrente(s) à vista • Pontuais não-recorrentes à parte: ${formatBRL(singleExpensesTotal)} (${singleExpensesCount} itens).`,
+          nextMonthRelief: `Por serem recorrentes, esses ${formatBRL(recurringSingleExpensesTotal)} continuarão previstos no próximo mês até serem interrompidos.`,
+          relevantExpenses: recurringSingleExpenses,
+          keyTakeaway: `Separar gastos fixos/recorrentes (como academia e assinaturas) dos gastos pontuais evita superestimar a folga do mês seguinte.`,
+          suggestedQuestions: [
+            'Ver compras à vista não-recorrentes',
+            'Qual a soma de últimas parcelas + não-recorrentes?',
+          ],
+        };
+      }
+    }
+
     // 1. Busca sobre compras à vista (boletos, pix, cartão à vista)
     if (promptLower.includes('vista') || promptLower.includes('única') || promptLower.includes('unica')) {
       if (promptLower.includes('última') || promptLower.includes('ultimas') || promptLower.includes('alívio') || promptLower.includes('alivio') || promptLower.includes('fim')) {
         return {
-          title: `Soma de Últimas Parcelas + Compras à Vista em ${monthName}`,
+          title: `Soma de Últimas Parcelas + À Vista Não-Recorrentes em ${monthName}`,
           highlightValue: combinedTotal,
           formattedValue: formatBRL(combinedTotal),
-          explanation: `Em ${monthName}, a soma das compras à vista (${singleExpensesCount} despesas = ${formatBRL(singleExpensesTotal)}) com as últimas parcelas que encerram (${lastInstallmentsCount} parcelas = ${formatBRL(lastInstallmentsTotal)}) totaliza ${formatBRL(combinedTotal)}.`,
-          breakdown: `${singleExpensesCount} compra(s) à vista + ${lastInstallmentsCount} última(s) parcela(s).`,
-          nextMonthRelief: `Este montante de ${formatBRL(combinedTotal)} deixará de existir no próximo mês, gerando alívio orçamentário imediato!`,
+          explanation: `Em ${monthName}, a soma das compras à vista não-recorrentes (${singleExpensesCount} despesas = ${formatBRL(singleExpensesTotal)}) com as últimas parcelas que encerram (${lastInstallmentsCount} parcelas = ${formatBRL(lastInstallmentsTotal)}) totaliza ${formatBRL(combinedTotal)}. As recorrentes/fixas à vista (${recurringSingleExpensesCount} itens = ${formatBRL(recurringSingleExpensesTotal)}) ficaram separadas pois se repetem.`,
+          breakdown: `${singleExpensesCount} à vista não-recorrente(s) + ${lastInstallmentsCount} última(s) parcela(s).`,
+          nextMonthRelief: `Este montante de ${formatBRL(combinedTotal)} pode deixar de existir no próximo mês, gerando alívio orçamentário imediato!`,
           relevantExpenses: [...lastInstallments, ...singleExpenses],
           keyTakeaway: `Esses gastos não-recorrentes quitados neste mês liberarão mais margem financeira no mês seguinte.`,
           suggestedQuestions: [
-            'Ver somente compras à vista',
+            'Ver somente compras à vista não-recorrentes',
+            'Ver compras à vista recorrentes (fixas)',
             'Ver somente últimas parcelas',
-            'Qual o total de parcelas ativas no mês?',
           ],
         };
       }
 
-      // Usuário pediu especificamente compras à vista (tanto boletos, pix quanto cartão)
+      // Usuário pediu especificamente compras à vista (separando não-recorrentes de recorrentes)
       return {
-        title: `Soma das Compras à Vista em ${monthName}`,
+        title: `Compras à Vista Não-Recorrentes em ${monthName}`,
         highlightValue: singleExpensesTotal,
         formattedValue: formatBRL(singleExpensesTotal),
-        explanation: `Em ${monthName}, foram identificadas ${singleExpensesCount} despesa(s) à vista ou pontuais (incluindo boletos, pix e compras em 1x no cartão de crédito), totalizando ${formatBRL(singleExpensesTotal)}.`,
-        breakdown: `${singleExpensesCount} compra(s) à vista cadastradas no mês.`,
-        nextMonthRelief: `Como são gastos pontuais à vista, este montante de ${formatBRL(singleExpensesTotal)} não se repetirá automaticamente no próximo mês!`,
+        explanation: `Em ${monthName}, foram identificadas ${singleExpensesCount} compra(s) à vista NÃO-recorrentes/pontuais (que podem não se repetir), totalizando ${formatBRL(singleExpensesTotal)}. Separadamente, existem ${recurringSingleExpensesCount} despesa(s) à vista recorrentes/fixas (ex: Selfit/assinaturas) somando ${formatBRL(recurringSingleExpensesTotal)}.`,
+        breakdown: `${singleExpensesCount} não-recorrente(s) (${formatBRL(singleExpensesTotal)}) • Separadas ${recurringSingleExpensesCount} recorrente(s) (${formatBRL(recurringSingleExpensesTotal)}).`,
+        nextMonthRelief: `Por serem pontuais, estes ${formatBRL(singleExpensesTotal)} podem NÃO se repetir no próximo mês, ao contrário das recorrentes!`,
         relevantExpenses: singleExpenses,
-        keyTakeaway: `Excelente controle: compras à vista quitadas no ato não geram parcelamentos futuros.`,
+        keyTakeaway: `Manter pontuais separadas das recorrentes permite saber exatamente o que é gasto eventual vs compromisso mensal contínuo.`,
         suggestedQuestions: [
+          'Ver compras à vista recorrentes (fixas)',
           'Qual a soma de últimas parcelas?',
-          'Qual o alívio total do próximo mês (últimas parcelas + à vista)?',
-          'Qual o total de parcelas ativas no mês?',
+          'Qual o alívio total do próximo mês?',
         ],
       };
     }
