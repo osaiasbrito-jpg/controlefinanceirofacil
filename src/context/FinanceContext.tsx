@@ -57,6 +57,7 @@ import {
 } from '../utils/calculations';
 import { ParsedSpreadsheetItem } from '../utils/excelParser';
 import {
+  CLOUD_RUN_URL,
   syncDataToPostgres,
   deleteEntityFromPostgres,
   loadUserDataFromPostgres,
@@ -75,6 +76,50 @@ function sanitizeData<T extends Record<string, any>>(data: T): T {
     }
   });
   return clean;
+}
+
+function normalizeIsoTimestamp(value: unknown): string | undefined {
+  if (!value) return undefined;
+  if (typeof value === 'string') {
+    const parsed = new Date(value);
+    return isNaN(parsed.getTime()) ? undefined : parsed.toISOString();
+  }
+  if (value instanceof Date) {
+    return isNaN(value.getTime()) ? undefined : value.toISOString();
+  }
+  if (typeof value === 'number') {
+    const parsed = new Date(value);
+    return isNaN(parsed.getTime()) ? undefined : parsed.toISOString();
+  }
+  if (typeof value === 'object') {
+    const obj = value as { toDate?: () => Date; seconds?: number; nanoseconds?: number };
+    if (typeof obj.toDate === 'function') {
+      const d = obj.toDate();
+      return d && !isNaN(d.getTime()) ? d.toISOString() : undefined;
+    }
+    if (typeof obj.seconds === 'number') {
+      const ms = obj.seconds * 1000 + Math.floor((obj.nanoseconds || 0) / 1e6);
+      const d = new Date(ms);
+      return isNaN(d.getTime()) ? undefined : d.toISOString();
+    }
+  }
+  return undefined;
+}
+
+function pickEarlierTimestamp(a: unknown, b: unknown): string | undefined {
+  const isoA = normalizeIsoTimestamp(a);
+  const isoB = normalizeIsoTimestamp(b);
+  if (isoA && isoB) {
+    return new Date(isoA).getTime() <= new Date(isoB).getTime() ? isoA : isoB;
+  }
+  return isoA || isoB;
+}
+
+function getExpenseLaunchTimestampMs(exp: Expense): number {
+  const iso =
+    normalizeIsoTimestamp(exp.createdAt) ||
+    normalizeIsoTimestamp((exp as unknown as { serverCreatedAt?: unknown }).serverCreatedAt);
+  return iso ? new Date(iso).getTime() : 0;
 }
 
 interface FinanceContextType {
@@ -294,11 +339,28 @@ export const FinanceProvider: React.FC<{ children: ReactNode }> = ({ children })
   const [filters, setFilters] = useState<ExpenseFilters>(defaultFilters);
   const isRefreshingFromPgRef = useRef<boolean>(false);
   const isSyncingToPgRef = useRef<boolean>(false);
-  const deletedRecordIdsRef = useRef<Set<string>>(new Set<string>());
-  // Limpeza de cache local de exclusões antigas para manter celular e computador 100% sincronizados
-  try {
-    localStorage.removeItem('meu_controle_deleted_record_ids');
-  } catch {}
+  const syncTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const activeDeleteCountRef = useRef<number>(0);
+  const firestoreTombstoneCleanedRef = useRef<Set<string>>(new Set<string>());
+  const deletedRecordIdsRef = useRef<Set<string>>(
+    (() => {
+      const set = new Set<string>();
+      try {
+        localStorage.removeItem('meu_controle_deleted_record_ids');
+        const raw = localStorage.getItem('mcf_deleted_tombstones_v1');
+        if (raw) {
+          const parsed = JSON.parse(raw) as Record<string, number>;
+          const cutoff = Date.now() - 30 * 24 * 60 * 60 * 1000;
+          Object.entries(parsed).forEach(([id, ts]) => {
+            if (typeof ts === 'number' && ts >= cutoff) {
+              set.add(id);
+            }
+          });
+        }
+      } catch {}
+      return set;
+    })()
+  );
   const recentStatusUpdatesRef = useRef<Map<string, { status: 'PAGA' | 'PENDENTE'; timestamp: number }>>(new Map());
 
   const getEffectiveDatabaseUserId = useCallback((): string => {
@@ -310,9 +372,23 @@ export const FinanceProvider: React.FC<{ children: ReactNode }> = ({ children })
   }, [currentUser]);
 
   const registerDeletedIds = useCallback((ids: string[]) => {
+    if (syncTimeoutRef.current) {
+      clearTimeout(syncTimeoutRef.current);
+      syncTimeoutRef.current = null;
+    }
+
+    const newlyAdded: string[] = [];
+    const addId = (val: string) => {
+      if (!val) return;
+      if (!deletedRecordIdsRef.current.has(val)) {
+        deletedRecordIdsRef.current.add(val);
+        newlyAdded.push(val);
+      }
+    };
+
     ids.forEach((id) => {
       if (!id) return;
-      deletedRecordIdsRef.current.add(id);
+      addId(id);
       let stripped = id;
       while (
         stripped.startsWith('log_') ||
@@ -323,24 +399,37 @@ export const FinanceProvider: React.FC<{ children: ReactNode }> = ({ children })
         const next = stripped.replace(/^(log_|log-|extra_|sessao_)/, '');
         if (next === stripped) break;
         stripped = next;
-        deletedRecordIdsRef.current.add(stripped);
+        addId(stripped);
       }
-      deletedRecordIdsRef.current.add(`log_${id}`);
-      deletedRecordIdsRef.current.add(`log-${id}`);
-      deletedRecordIdsRef.current.add(`extra_${id}`);
-      deletedRecordIdsRef.current.add(`sessao_${id}`);
-      deletedRecordIdsRef.current.add(`log_${stripped}`);
-      deletedRecordIdsRef.current.add(`log-${stripped}`);
-      deletedRecordIdsRef.current.add(`log_log-${stripped}`);
-      deletedRecordIdsRef.current.add(`extra_${stripped}`);
-      deletedRecordIdsRef.current.add(`sessao_${stripped}`);
+      addId(`log_${id}`);
+      addId(`log-${id}`);
+      addId(`extra_${id}`);
+      addId(`sessao_${id}`);
+      addId(`log_${stripped}`);
+      addId(`log-${stripped}`);
+      addId(`log_log-${stripped}`);
+      addId(`extra_${stripped}`);
+      addId(`sessao_${stripped}`);
     });
-    // Expira a proteção otimista após 15 segundos para não bloquear recargas legítimas do banco
-    setTimeout(() => {
-      ids.forEach((id) => {
-        deletedRecordIdsRef.current.delete(id);
-      });
-    }, 15000);
+
+    if (newlyAdded.length > 0) {
+      try {
+        const raw = localStorage.getItem('mcf_deleted_tombstones_v1');
+        const map: Record<string, number> = raw ? JSON.parse(raw) : {};
+        const now = Date.now();
+        const cutoff = now - 30 * 24 * 60 * 60 * 1000;
+        Object.keys(map).forEach((k) => {
+          if (typeof map[k] !== 'number' || map[k] < cutoff) {
+            delete map[k];
+          }
+        });
+        newlyAdded.forEach((id) => {
+          map[id] = now;
+        });
+        const entries = Object.entries(map).sort((a, b) => b[1] - a[1]).slice(0, 600);
+        localStorage.setItem('mcf_deleted_tombstones_v1', JSON.stringify(Object.fromEntries(entries)));
+      } catch {}
+    }
   }, []);
 
   // Month navigation
@@ -492,12 +581,18 @@ export const FinanceProvider: React.FC<{ children: ReactNode }> = ({ children })
         snapshot.forEach((docSnap) => {
           const data = docSnap.data() as any;
           const refMonth = data.referenceMonth || (data.date ? data.date.substring(0, 7) : '');
+          const normalizedCreatedAt =
+            normalizeIsoTimestamp(data.createdAt) || normalizeIsoTimestamp(data.serverCreatedAt);
+          const normalizedUpdatedAt =
+            normalizeIsoTimestamp(data.updatedAt) || normalizeIsoTimestamp(data.serverUpdatedAt);
           list.push({
             id: docSnap.id,
             ...data,
             cardId: data.cardId || data.creditCardId || undefined,
             cardName: data.cardName || data.creditCardName || undefined,
             referenceMonth: refMonth,
+            ...(normalizedCreatedAt ? { createdAt: normalizedCreatedAt } : {}),
+            ...(normalizedUpdatedAt ? { updatedAt: normalizedUpdatedAt } : {}),
           });
         });
         setExpenses((prev) => {
@@ -506,7 +601,13 @@ export const FinanceProvider: React.FC<{ children: ReactNode }> = ({ children })
             if (!deletedRecordIdsRef.current.has(e.id)) map.set(e.id, e);
           });
           list.forEach((e) => {
-            if (deletedRecordIdsRef.current.has(e.id)) return;
+            if (deletedRecordIdsRef.current.has(e.id)) {
+              if (!firestoreTombstoneCleanedRef.current.has(`expenses:${e.id}`)) {
+                firestoreTombstoneCleanedRef.current.add(`expenses:${e.id}`);
+                deleteDoc(doc(db, 'expenses', e.id)).catch(() => {});
+              }
+              return;
+            }
             const existing = map.get(e.id);
             const recentStatus = recentStatusUpdatesRef.current.get(e.id);
             const hasRecentStatus = Boolean(
@@ -514,6 +615,8 @@ export const FinanceProvider: React.FC<{ children: ReactNode }> = ({ children })
             );
             const existingTime = existing?.updatedAt ? new Date(existing.updatedAt).getTime() : 0;
             const incomingTime = e.updatedAt ? new Date(e.updatedAt).getTime() : 0;
+            const preservedCreatedAt =
+              pickEarlierTimestamp(existing?.createdAt, e.createdAt) || e.createdAt || existing?.createdAt || '';
 
             if (existing && existingTime > incomingTime + 1000) {
               // Preserva atualização local mais recente contra snapshot atrasado/em cache
@@ -521,9 +624,9 @@ export const FinanceProvider: React.FC<{ children: ReactNode }> = ({ children })
             }
 
             if (hasRecentStatus && recentStatus) {
-              map.set(e.id, { ...e, status: recentStatus.status });
+              map.set(e.id, { ...e, createdAt: preservedCreatedAt, status: recentStatus.status });
             } else {
-              map.set(e.id, e);
+              map.set(e.id, { ...e, createdAt: preservedCreatedAt });
             }
           });
           return Array.from(map.values());
@@ -659,10 +762,14 @@ export const FinanceProvider: React.FC<{ children: ReactNode }> = ({ children })
   // Synchronize financial data to PostgreSQL database in background
   useEffect(() => {
     if (!currentUser || isDemoUser || loading) return;
-    if (isRefreshingFromPgRef.current || isSyncingToPgRef.current) return;
+    if (isRefreshingFromPgRef.current || isSyncingToPgRef.current || activeDeleteCountRef.current > 0) return;
 
-    const timeoutId = setTimeout(async () => {
-      if (isRefreshingFromPgRef.current || isSyncingToPgRef.current) return;
+    if (syncTimeoutRef.current) {
+      clearTimeout(syncTimeoutRef.current);
+    }
+
+    syncTimeoutRef.current = setTimeout(async () => {
+      if (isRefreshingFromPgRef.current || isSyncingToPgRef.current || activeDeleteCountRef.current > 0) return;
       isSyncingToPgRef.current = true;
       try {
         const token = await getSafeUserToken(currentUser);
@@ -671,17 +778,18 @@ export const FinanceProvider: React.FC<{ children: ReactNode }> = ({ children })
           currentUser.email?.toLowerCase() === 'osaiasbrito@gmail.com' ||
           currentUser.uid?.toLowerCase().includes('osaias');
         const effectiveUserId = isOsaias ? 'osaiasbrito@gmail.com' : currentUser.uid;
+        const notDeleted = (id?: string) => Boolean(id && !deletedRecordIdsRef.current.has(id));
 
         await syncDataToPostgres({
           userId: effectiveUserId,
-          salaries: salaries.filter((s) => !s.id.startsWith('demo')),
-          incomes: incomes.filter((i) => !i.id.startsWith('demo')),
-          expenses: expenses.filter((e) => !e.id.startsWith('demo') && e.id !== 'exp-1'),
-          creditCards: creditCards.filter((c) => !c.id.startsWith('demo')),
-          paymentMethods: paymentMethods.filter((p) => !p.id.startsWith('demo')),
-          installmentPurchases: installmentPurchases.filter((p) => !p.id.startsWith('demo')),
-          abatimentos: abatimentos.filter((a) => !a.id.startsWith('demo')),
-          categories,
+          salaries: salaries.filter((s) => !s.id.startsWith('demo') && notDeleted(s.id)),
+          incomes: incomes.filter((i) => !i.id.startsWith('demo') && notDeleted(i.id)),
+          expenses: expenses.filter((e) => !e.id.startsWith('demo') && e.id !== 'exp-1' && notDeleted(e.id)),
+          creditCards: creditCards.filter((c) => !c.id.startsWith('demo') && notDeleted(c.id)),
+          paymentMethods: paymentMethods.filter((p) => !p.id.startsWith('demo') && notDeleted(p.id)),
+          installmentPurchases: installmentPurchases.filter((p) => !p.id.startsWith('demo') && notDeleted(p.id)),
+          abatimentos: abatimentos.filter((a) => !a.id.startsWith('demo') && notDeleted(a.id)),
+          categories: categories.filter((c) => notDeleted(c.id)),
           settings,
         }, token);
       } catch (err) {
@@ -691,7 +799,12 @@ export const FinanceProvider: React.FC<{ children: ReactNode }> = ({ children })
       }
     }, 4000);
 
-    return () => clearTimeout(timeoutId);
+    return () => {
+      if (syncTimeoutRef.current) {
+        clearTimeout(syncTimeoutRef.current);
+        syncTimeoutRef.current = null;
+      }
+    };
   }, [
     currentUser,
     isDemoUser,
@@ -709,7 +822,7 @@ export const FinanceProvider: React.FC<{ children: ReactNode }> = ({ children })
 
   // Sincronização e merge de dados do PostgreSQL
   const refreshDataFromPostgres = useCallback(async () => {
-    if (!currentUser || isDemoUser) return;
+    if (!currentUser || isDemoUser || activeDeleteCountRef.current > 0) return;
     isRefreshingFromPgRef.current = true;
     try {
       const token = await getSafeUserToken(currentUser);
@@ -721,6 +834,58 @@ export const FinanceProvider: React.FC<{ children: ReactNode }> = ({ children })
 
       const pgData = await loadUserDataFromPostgres(targetUserId, token, currentUser.email || undefined);
       if (!pgData) return;
+
+      // 0. Aplicar tombstones (exclusões permanentes do PostgreSQL) para limpar Firestore e estado local
+      if (Array.isArray(pgData.deletedRecords) && pgData.deletedRecords.length > 0) {
+        const deletedIdsAll = pgData.deletedRecords.map((r: any) => String(r.recordId || '')).filter(Boolean);
+        if (deletedIdsAll.length > 0) {
+          registerDeletedIds(deletedIdsAll);
+          const deletedIdSet = new Set<string>(deletedIdsAll);
+          setExpenses((prev) => {
+            const next = prev.filter((e) => !deletedIdSet.has(e.id));
+            return next.length !== prev.length ? next : prev;
+          });
+          setInstallmentPurchases((prev) => {
+            const next = prev.filter((p) => !deletedIdSet.has(p.id));
+            return next.length !== prev.length ? next : prev;
+          });
+          setSalaries((prev) => {
+            const next = prev.filter((s) => !deletedIdSet.has(s.id));
+            return next.length !== prev.length ? next : prev;
+          });
+          setIncomes((prev) => {
+            const next = prev.filter((i) => !deletedIdSet.has(i.id));
+            return next.length !== prev.length ? next : prev;
+          });
+          setAbatimentos((prev) => {
+            const next = prev.filter((a) => !deletedIdSet.has(a.id));
+            return next.length !== prev.length ? next : prev;
+          });
+
+          const tableToFirestoreCollection: Record<string, string> = {
+            expenses: 'expenses',
+            installment_purchases: 'installmentPurchases',
+            salaries: 'salaries',
+            incomes: 'incomes',
+            abatimentos: 'abatimentos',
+            credit_cards: 'creditCards',
+            payment_methods: 'paymentMethods',
+            categories: 'categories',
+            budgets: 'budgets',
+          };
+          pgData.deletedRecords.forEach((rec: any) => {
+            const col = tableToFirestoreCollection[rec.tableName];
+            const recId = rec.recordId;
+            if (col && recId) {
+              const cleanKey = `${col}:${recId}`;
+              if (!firestoreTombstoneCleanedRef.current.has(cleanKey)) {
+                firestoreTombstoneCleanedRef.current.add(cleanKey);
+                deleteDoc(doc(db, col, String(recId))).catch(() => {});
+              }
+            }
+          });
+        }
+      }
 
       // 1. Mesclar Incomes do PostgreSQL
       if (Array.isArray(pgData.incomes) && pgData.incomes.length > 0) {
@@ -865,7 +1030,9 @@ export const FinanceProvider: React.FC<{ children: ReactNode }> = ({ children })
       if (Array.isArray(pgData.expenses) && pgData.expenses.length > 0) {
         setExpenses((prev) => {
           const map = new Map<string, Expense>();
-          prev.filter((e) => !e.id.startsWith('demo') && e.id !== 'exp-1').forEach((e) => map.set(e.id, e));
+          prev
+            .filter((e) => !e.id.startsWith('demo') && e.id !== 'exp-1' && !deletedRecordIdsRef.current.has(e.id))
+            .forEach((e) => map.set(e.id, e));
           let hasChange = false;
           pgData.expenses.forEach((pgExp: any) => {
             if (deletedRecordIdsRef.current.has(pgExp.id)) return;
@@ -897,8 +1064,8 @@ export const FinanceProvider: React.FC<{ children: ReactNode }> = ({ children })
               installmentPurchaseId: pgExp.installmentPurchaseId || undefined,
               notes: pgExp.notes || '',
               invoiceMonth: pgExp.invoiceMonth || undefined,
-              createdAt: pgExp.createdAt || new Date().toISOString(),
-              updatedAt: pgExp.updatedAt || new Date().toISOString(),
+              createdAt: normalizeIsoTimestamp(pgExp.createdAt) || new Date().toISOString(),
+              updatedAt: normalizeIsoTimestamp(pgExp.updatedAt) || new Date().toISOString(),
             };
 
             const existing = map.get(pgExp.id);
@@ -954,6 +1121,11 @@ export const FinanceProvider: React.FC<{ children: ReactNode }> = ({ children })
                 finalStatus = recentStatus.status;
               }
 
+              const preservedCreatedAt =
+                pickEarlierTimestamp(existing.createdAt, formatted.createdAt) ||
+                existing.createdAt ||
+                formatted.createdAt;
+
               // Merge seguro e não destrutivo: dados preexistentes nunca são apagados
               const merged: Expense = {
                 ...base,
@@ -976,6 +1148,7 @@ export const FinanceProvider: React.FC<{ children: ReactNode }> = ({ children })
                 totalInstallments: override.totalInstallments ?? base.totalInstallments,
                 installmentPurchaseId: override.installmentPurchaseId || base.installmentPurchaseId,
                 notes: override.notes !== undefined ? override.notes : base.notes,
+                createdAt: preservedCreatedAt,
               };
               if (
                 existing.paymentMethod !== merged.paymentMethod ||
@@ -983,7 +1156,8 @@ export const FinanceProvider: React.FC<{ children: ReactNode }> = ({ children })
                 existing.cardName !== merged.cardName ||
                 existing.amount !== merged.amount ||
                 existing.description !== merged.description ||
-                existing.status !== merged.status
+                existing.status !== merged.status ||
+                existing.createdAt !== merged.createdAt
               ) {
                 map.set(pgExp.id, merged);
                 hasChange = true;
@@ -1085,7 +1259,11 @@ export const FinanceProvider: React.FC<{ children: ReactNode }> = ({ children })
     // 1. Conexão Server-Sent Events (SSE) para atualização instantânea em milissegundos
     let eventSource: EventSource | null = null;
     try {
-      eventSource = new EventSource('/api/events/live-sync');
+      const sseUrl =
+        typeof window !== 'undefined' && window.location.hostname.includes('netlify.app')
+          ? `${CLOUD_RUN_URL}/api/events/live-sync`
+          : '/api/events/live-sync';
+      eventSource = new EventSource(sseUrl);
       
       eventSource.addEventListener('atendimento_synced', () => {
         refreshDataFromPostgres();
@@ -1284,7 +1462,15 @@ export const FinanceProvider: React.FC<{ children: ReactNode }> = ({ children })
         if (!descMatch && !catMatch && !notesMatch && !cardMatch && !dateMatch) return false;
       }
       return true;
-    }).sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+    }).sort((a, b) => {
+      // Ordem cronológica de lançamento (data e hora): mais antigo primeiro, novo lançamento sempre no último da fila
+      const timeA = getExpenseLaunchTimestampMs(a);
+      const timeB = getExpenseLaunchTimestampMs(b);
+      if (timeA !== timeB) return timeA - timeB;
+      const dateCmp = (a.date || '').localeCompare(b.date || '');
+      if (dateCmp !== 0) return dateCmp;
+      return (a.id || '').localeCompare(b.id || '');
+    });
   }, [expenses, filters, selectedMonth, creditCards, categories, installmentPurchases]);
 
   // ================= CRUD IMPLEMENTATIONS ================= //
@@ -1601,7 +1787,7 @@ export const FinanceProvider: React.FC<{ children: ReactNode }> = ({ children })
     if (isDemoUser) {
       const newId = `demo-exp-${Date.now()}`;
       const newItem: Expense = { ...data, id: newId, userId: currentUser.uid, createdAt: nowIso, updatedAt: nowIso };
-      setExpenses((prev) => [newItem, ...prev]);
+      setExpenses((prev) => [...prev, newItem]);
       return newId;
     }
 
@@ -1609,8 +1795,8 @@ export const FinanceProvider: React.FC<{ children: ReactNode }> = ({ children })
     const newId = expDocRef.id;
     const newItem: Expense = { ...data, id: newId, userId: currentUser.uid, createdAt: nowIso, updatedAt: nowIso };
 
-    // Optimistic local state update for instant UI response
-    setExpenses((prev) => [newItem, ...prev.filter((e) => e.id !== newId)]);
+    // Optimistic local state update: append at the end of the queue (launch order)
+    setExpenses((prev) => [...prev.filter((e) => e.id !== newId), newItem]);
 
     try {
       await setDoc(expDocRef, sanitizeData({
@@ -1840,41 +2026,63 @@ export const FinanceProvider: React.FC<{ children: ReactNode }> = ({ children })
 
     if (isDemoUser || !currentUser) return;
 
-    const token = await getSafeUserToken(currentUser);
-    const effectiveUserId = getEffectiveDatabaseUserId();
-
-    // 1. Delete from PostgreSQL
+    activeDeleteCountRef.current += 1;
     try {
+      const token = await getSafeUserToken(currentUser);
+      const effectiveUserId = getEffectiveDatabaseUserId();
+
+      // 1. Delete from Firestore first & concurrently with PostgreSQL
+      const firestoreDeletePromises: Promise<void>[] = allIds.map((expId) =>
+        deleteDoc(doc(db, 'expenses', expId)).catch((err) => {
+          console.warn(`Aviso ao excluir despesa ${expId} do Firestore:`, err);
+        })
+      );
       if (purchaseIdToDelete) {
-        await deleteEntityFromPostgres('installment_purchases', purchaseIdToDelete, effectiveUserId, token);
+        firestoreDeletePromises.push(
+          deleteDoc(doc(db, 'installmentPurchases', purchaseIdToDelete)).catch((err) => {
+            console.warn(`Aviso ao excluir parcelamento ${purchaseIdToDelete} do Firestore:`, err);
+          })
+        );
       }
-      await deleteEntityFromPostgres('expenses', id, effectiveUserId, token, {
-        deleteFuture: options?.deleteFutureInstallments,
-        deleteAll: options?.deleteAllInstallments,
-      });
-      for (const extraId of allIds) {
-        if (extraId !== id) {
-          await deleteEntityFromPostgres('expenses', extraId, effectiveUserId, token);
+
+      // 2. Delete from PostgreSQL (with tombstone recording and automatic retry on transient failure)
+      const pgDeleteWork = async () => {
+        if (purchaseIdToDelete) {
+          await deleteEntityFromPostgres('installment_purchases', purchaseIdToDelete, effectiveUserId, token);
         }
-      }
-    } catch (pgErr) {
-      console.warn('Aviso ao excluir despesa(s) do PostgreSQL:', pgErr);
-    }
+        const res = await deleteEntityFromPostgres('expenses', id, effectiveUserId, token, {
+          deleteFuture: options?.deleteFutureInstallments,
+          deleteAll: options?.deleteAllInstallments,
+        });
+        if (res && Array.isArray(res.deletedIds) && res.deletedIds.length > 0) {
+          registerDeletedIds(res.deletedIds);
+          res.deletedIds.forEach((dId: string) => {
+            if (!idsToDelete.has(dId) && dId !== purchaseIdToDelete) {
+              deleteDoc(doc(db, 'expenses', dId)).catch(() => {});
+            }
+          });
+        } else if (!res) {
+          // Retry once if first request failed transiently
+          await deleteEntityFromPostgres('expenses', id, effectiveUserId, token, {
+            deleteFuture: options?.deleteFutureInstallments,
+            deleteAll: options?.deleteAllInstallments,
+          });
+        }
+        for (const extraId of allIds) {
+          if (extraId !== id) {
+            await deleteEntityFromPostgres('expenses', extraId, effectiveUserId, token);
+          }
+        }
+      };
 
-    // 2. Delete from Firestore (safely without breaking UI)
-    try {
-      for (const expId of allIds) {
-        try {
-          await deleteDoc(doc(db, 'expenses', expId));
-        } catch {}
-      }
-      if (purchaseIdToDelete) {
-        try {
-          await deleteDoc(doc(db, 'installmentPurchases', purchaseIdToDelete));
-        } catch {}
-      }
-    } catch (err) {
-      console.warn('Aviso ao excluir despesa(s) do Firestore:', err);
+      await Promise.all([
+        Promise.all(firestoreDeletePromises),
+        pgDeleteWork().catch((pgErr) => {
+          console.warn('Aviso ao excluir despesa(s) do PostgreSQL:', pgErr);
+        }),
+      ]);
+    } finally {
+      activeDeleteCountRef.current = Math.max(0, activeDeleteCountRef.current - 1);
     }
   };
 
@@ -1914,7 +2122,7 @@ export const FinanceProvider: React.FC<{ children: ReactNode }> = ({ children })
     const allExpenseIdsToDelete = Array.from(targetExpenseIdSet);
     const allPurchaseIdsToDelete = Array.from(purchaseIdsToDelete);
 
-    // Register all IDs as deleted
+    // Register all IDs as deleted permanently in session & localStorage
     registerDeletedIds([...allExpenseIdsToDelete, ...allPurchaseIdsToDelete]);
 
     // Immediately update local state for responsive, zero-latency UI
@@ -1924,22 +2132,11 @@ export const FinanceProvider: React.FC<{ children: ReactNode }> = ({ children })
     }
 
     if (!isDemoUser && currentUser) {
-      const token = await getSafeUserToken(currentUser);
-      const effectiveUserId = getEffectiveDatabaseUserId();
+      activeDeleteCountRef.current += 1;
       try {
-        for (const pId of allPurchaseIdsToDelete) {
-          await deleteEntityFromPostgres('installment_purchases', pId, effectiveUserId, token);
-        }
-        for (const eId of allExpenseIdsToDelete) {
-          await deleteEntityFromPostgres('expenses', eId, effectiveUserId, token);
-        }
-      } catch (err) {
-        console.warn('Aviso ao excluir lote do PostgreSQL:', err);
-      }
-    }
+        const token = await getSafeUserToken(currentUser);
+        const effectiveUserId = getEffectiveDatabaseUserId();
 
-    if (!isDemoUser) {
-      try {
         // Query Firestore for any linked installment expenses not in memory
         if (purchaseIdsToDelete.size > 0) {
           for (const purchaseId of Array.from(purchaseIdsToDelete)) {
@@ -1956,18 +2153,39 @@ export const FinanceProvider: React.FC<{ children: ReactNode }> = ({ children })
         }
 
         const finalExpenseIds = Array.from(targetExpenseIdSet);
-        for (const id of finalExpenseIds) {
-          try {
-            await deleteDoc(doc(db, 'expenses', id));
-          } catch {}
-        }
-        for (const pId of allPurchaseIdsToDelete) {
-          try {
-            await deleteDoc(doc(db, 'installmentPurchases', pId));
-          } catch {}
-        }
-      } catch (err) {
-        console.warn('Aviso na exclusão em lote no Firestore:', err);
+        registerDeletedIds(finalExpenseIds);
+
+        await Promise.all([
+          (async () => {
+            for (const pId of allPurchaseIdsToDelete) {
+              await deleteEntityFromPostgres('installment_purchases', pId, effectiveUserId, token);
+            }
+            for (const eId of finalExpenseIds) {
+              const res = await deleteEntityFromPostgres('expenses', eId, effectiveUserId, token);
+              if (!res) {
+                await deleteEntityFromPostgres('expenses', eId, effectiveUserId, token);
+              }
+            }
+          })().catch((err) => {
+            console.warn('Aviso ao excluir lote do PostgreSQL:', err);
+          }),
+          (async () => {
+            for (const id of finalExpenseIds) {
+              try {
+                await deleteDoc(doc(db, 'expenses', id));
+              } catch {}
+            }
+            for (const pId of allPurchaseIdsToDelete) {
+              try {
+                await deleteDoc(doc(db, 'installmentPurchases', pId));
+              } catch {}
+            }
+          })().catch((err) => {
+            console.warn('Aviso na exclusão em lote no Firestore:', err);
+          }),
+        ]);
+      } finally {
+        activeDeleteCountRef.current = Math.max(0, activeDeleteCountRef.current - 1);
       }
     }
 
@@ -2253,21 +2471,23 @@ export const FinanceProvider: React.FC<{ children: ReactNode }> = ({ children })
       cardName
     );
 
-    const realExpenseItems: Expense[] = installments.map((item) => {
+    const baseCreateTime = Date.now();
+    const realExpenseItems: Expense[] = installments.map((item, idx) => {
       const expDoc = doc(collection(db, 'expenses'));
+      const itemIso = new Date(baseCreateTime + idx).toISOString();
       return {
         id: expDoc.id,
         ...item,
-        createdAt: nowIso,
-        updatedAt: nowIso,
+        createdAt: itemIso,
+        updatedAt: itemIso,
       };
     });
 
     const newPurchase: InstallmentPurchase = { id: purchaseId, ...masterPurchaseData };
 
-    // Immediate optimistic local state update
+    // Immediate optimistic local state update: append at the end of the queue
     setInstallmentPurchases((prev) => [newPurchase, ...prev.filter((p) => p.id !== purchaseId)]);
-    setExpenses((prev) => [...realExpenseItems, ...prev]);
+    setExpenses((prev) => [...prev, ...realExpenseItems]);
 
     // Commit all records to Firestore in a single batch
     try {
@@ -2858,7 +3078,12 @@ export const FinanceProvider: React.FC<{ children: ReactNode }> = ({ children })
       }
     };
 
+    const baseImportTime = Date.now();
+    let importOrderOffset = 0;
+
     for (const row of validRows) {
+      const itemTimestampIso = new Date(baseImportTime + importOrderOffset).toISOString();
+      importOrderOffset++;
       const catName = row.categoryName || 'Outros';
       let catId = existingCatMap.get(catName.toLowerCase().trim());
       if (!catId) {
@@ -2879,8 +3104,8 @@ export const FinanceProvider: React.FC<{ children: ReactNode }> = ({ children })
           cardName: row.cardName || (row.paymentMethod === 'CARTAO_CREDITO' ? 'Cartão Principal' : undefined),
           status: row.isPaid ? 'PAGA' : 'PENDENTE',
           notes: row.notes,
-          createdAt: nowIso,
-          updatedAt: nowIso,
+          createdAt: itemTimestampIso,
+          updatedAt: itemTimestampIso,
           serverCreatedAt: serverTimestamp(),
         }));
         opCount++;
@@ -2907,8 +3132,8 @@ export const FinanceProvider: React.FC<{ children: ReactNode }> = ({ children })
           categoryId: catId,
           categoryName: catName,
           status: 'ACTIVE',
-          createdAt: nowIso,
-          updatedAt: nowIso,
+          createdAt: itemTimestampIso,
+          updatedAt: itemTimestampIso,
           serverCreatedAt: serverTimestamp(),
         }));
         opCount++;
@@ -2932,11 +3157,13 @@ export const FinanceProvider: React.FC<{ children: ReactNode }> = ({ children })
         );
 
         for (const genExp of generated) {
+          const genTimestampIso = new Date(baseImportTime + importOrderOffset).toISOString();
+          importOrderOffset++;
           const expDocRef = doc(collection(db, 'expenses'));
           currentBatch.set(expDocRef, sanitizeData({
             ...genExp,
-            createdAt: nowIso,
-            updatedAt: nowIso,
+            createdAt: genTimestampIso,
+            updatedAt: genTimestampIso,
             serverCreatedAt: serverTimestamp(),
           }));
           opCount++;

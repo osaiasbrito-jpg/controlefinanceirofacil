@@ -63,6 +63,36 @@ import {
 import { ConfirmDeleteModal } from './modals/ConfirmDeleteModal';
 import { NonRecurringExpensesSummary } from './NonRecurringExpensesSummary';
 import { IndefiniteEndingAlerts } from './IndefiniteEndingAlerts';
+
+const formatLaunchDateTime = (raw?: unknown): { short: string; full: string } | null => {
+  if (!raw) return null;
+  let parsed: Date | null = null;
+  if (typeof raw === 'string' || typeof raw === 'number' || raw instanceof Date) {
+    const d = new Date(raw);
+    if (!isNaN(d.getTime())) parsed = d;
+  } else if (typeof raw === 'object' && raw !== null) {
+    const obj = raw as { toDate?: () => Date; seconds?: number };
+    if (typeof obj.toDate === 'function') {
+      const d = obj.toDate();
+      if (d && !isNaN(d.getTime())) parsed = d;
+    } else if (typeof obj.seconds === 'number') {
+      const d = new Date(obj.seconds * 1000);
+      if (!isNaN(d.getTime())) parsed = d;
+    }
+  }
+  if (!parsed) return null;
+
+  const day = String(parsed.getDate()).padStart(2, '0');
+  const month = String(parsed.getMonth() + 1).padStart(2, '0');
+  const year = parsed.getFullYear();
+  const hours = String(parsed.getHours()).padStart(2, '0');
+  const minutes = String(parsed.getMinutes()).padStart(2, '0');
+
+  return {
+    short: `${day}/${month} ${hours}:${minutes}`,
+    full: `Lançado em ${day}/${month}/${year} às ${hours}:${minutes}`,
+  };
+};
 import { ExtendIndefiniteModal } from './modals/ExtendIndefiniteModal';
 import { AbatimentoModal } from './modals/AbatimentoModal';
 
@@ -1387,24 +1417,33 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
               </div>
             )}
             {displayedExpenses.length > 0 && (
-              <button
-                type="button"
-                onClick={toggleSelectAllDisplayed}
-                className="px-3 py-1.5 rounded-xl bg-white hover:bg-slate-100 border border-slate-200 text-slate-700 text-xs font-bold transition-colors cursor-pointer flex items-center gap-1.5 shadow-2xs"
-                title="Selecionar ou desmarcar todas as despesas exibidas nesta lista"
-              >
-                {displayedExpenses.length > 0 && displayedExpenses.every((e) => selectedExpenseIds.has(e.id)) ? (
-                  <>
-                    <CheckSquare className="w-3.5 h-3.5 text-emerald-600" />
-                    <span>Desmarcar Todas ({displayedExpenses.length})</span>
-                  </>
-                ) : (
-                  <>
-                    <Square className="w-3.5 h-3.5 text-slate-400" />
-                    <span>Selecionar Todas ({displayedExpenses.length})</span>
-                  </>
-                )}
-              </button>
+              <div className="flex items-center gap-2 flex-wrap">
+                <span
+                  className="px-2.5 py-1 rounded-xl bg-slate-100 border border-slate-200 text-slate-600 text-[11px] font-bold flex items-center gap-1"
+                  title="Os lançamentos são organizados automaticamente pela data e hora em que foram cadastrados (novo lançamento sempre no final da fila)"
+                >
+                  <Clock className="w-3 h-3 text-slate-500" />
+                  <span>Ordem de lançamento</span>
+                </span>
+                <button
+                  type="button"
+                  onClick={toggleSelectAllDisplayed}
+                  className="px-3 py-1.5 rounded-xl bg-white hover:bg-slate-100 border border-slate-200 text-slate-700 text-xs font-bold transition-colors cursor-pointer flex items-center gap-1.5 shadow-2xs"
+                  title="Selecionar ou desmarcar todas as despesas exibidas nesta lista"
+                >
+                  {displayedExpenses.length > 0 && displayedExpenses.every((e) => selectedExpenseIds.has(e.id)) ? (
+                    <>
+                      <CheckSquare className="w-3.5 h-3.5 text-emerald-600" />
+                      <span>Desmarcar Todas ({displayedExpenses.length})</span>
+                    </>
+                  ) : (
+                    <>
+                      <Square className="w-3.5 h-3.5 text-slate-400" />
+                      <span>Selecionar Todas ({displayedExpenses.length})</span>
+                    </>
+                  )}
+                </button>
+              </div>
             )}
 
             {activeBreakdownFilter.type !== 'ALL' && (
@@ -1666,10 +1705,23 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
                         </span>
 
                         {/* Date badge */}
-                        <span className="text-[10px] text-slate-400 font-medium font-mono flex items-center gap-1">
-                          <Calendar className="w-3 h-3 text-slate-400" />
-                          {formatDateBR(expense.date)}
-                        </span>
+                        {(() => {
+                          const launchInfo = formatLaunchDateTime(expense.createdAt);
+                          return (
+                            <span
+                              className="text-[10px] text-slate-400 font-medium font-mono flex items-center gap-1"
+                              title={launchInfo?.full || formatDateBR(expense.date)}
+                            >
+                              <Calendar className="w-3 h-3 text-slate-400" />
+                              <span>{formatDateBR(expense.date)}</span>
+                              {launchInfo && (
+                                <span className="font-sans text-[9px] text-slate-400/90">
+                                  · Lanç. {launchInfo.short}
+                                </span>
+                              )}
+                            </span>
+                          );
+                        })()}
                       </div>
 
                       {/* Payment Method / Card */}
@@ -1882,7 +1934,19 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
 
                         {/* Date */}
                         <td className="text-center text-slate-500 font-mono whitespace-nowrap py-2.5">
-                          {formatDateBR(expense.date)}
+                          {(() => {
+                            const launchInfo = formatLaunchDateTime(expense.createdAt);
+                            return (
+                              <div className="flex flex-col items-center leading-tight" title={launchInfo?.full || formatDateBR(expense.date)}>
+                                <span>{formatDateBR(expense.date)}</span>
+                                {launchInfo && (
+                                  <span className="text-[9px] text-slate-400 font-sans mt-0.5">
+                                    Lanç. {launchInfo.short}
+                                  </span>
+                                )}
+                              </div>
+                            );
+                          })()}
                         </td>
 
                         {/* Payment Method / Card & Installment Breakdown */}

@@ -498,6 +498,15 @@ export async function ensureDatabaseTables() {
       ALTER TABLE "renda_massoterapia" ADD COLUMN IF NOT EXISTS "data" TEXT;
       ALTER TABLE "renda_massoterapia" ADD COLUMN IF NOT EXISTS "date" TEXT;
 
+      -- Tabela de tombstones para exclusões permanentes
+      CREATE TABLE IF NOT EXISTS "deleted_records" (
+        "id" TEXT PRIMARY KEY,
+        "user_id" TEXT NOT NULL,
+        "table_name" TEXT NOT NULL,
+        "record_id" TEXT NOT NULL,
+        "deleted_at" TIMESTAMP DEFAULT NOW()
+      );
+
       -- indexes
       CREATE INDEX IF NOT EXISTS "idx_users_uid" ON "users" ("uid");
       CREATE INDEX IF NOT EXISTS "idx_expenses_user_id" ON "expenses" ("user_id");
@@ -507,6 +516,7 @@ export async function ensureDatabaseTables() {
       CREATE INDEX IF NOT EXISTS "idx_credit_cards_user_id" ON "credit_cards" ("user_id");
       CREATE INDEX IF NOT EXISTS "idx_categories_user_id" ON "categories" ("user_id");
       CREATE INDEX IF NOT EXISTS "idx_installment_purchases_user_id" ON "installment_purchases" ("user_id");
+      CREATE INDEX IF NOT EXISTS "idx_deleted_records_user" ON "deleted_records" ("user_id", "table_name");
     `);
 
     // 3. Upsert Super User

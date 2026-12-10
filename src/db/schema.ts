@@ -262,6 +262,15 @@ export const movimentoHistorico = pgTable('movimento_historico', {
   createdAt: timestamp('created_at').defaultNow(),
 });
 
+// Tombstones de registros excluídos permanentemente (evita ressurreição em sincronizações)
+export const deletedRecords = pgTable('deleted_records', {
+  id: text('id').primaryKey(), // `${tableName}:${recordId}`
+  userId: text('user_id').notNull(),
+  tableName: text('table_name').notNull(),
+  recordId: text('record_id').notNull(),
+  deletedAt: timestamp('deleted_at').defaultNow(),
+});
+
 // Relations
 export const usersRelations = relations(users, ({ many }) => ({
   salaries: many(salaries),

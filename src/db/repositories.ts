@@ -14,9 +14,97 @@ import {
   rendaExtra,
   systemIntegrationsLog,
   abatimentos,
+  deletedRecords,
 } from './schema';
 import { eq, and, desc, sql, or, inArray } from 'drizzle-orm';
 import { ensureDatabaseTables } from './init';
+
+async function getUserUidVariants(userId: string, userEmail?: string): Promise<string[]> {
+  const uidsToMatch = new Set<string>();
+  if (userId) uidsToMatch.add(userId);
+  if (userEmail) uidsToMatch.add(userEmail.toLowerCase().trim());
+
+  const isOsaias =
+    userId?.toLowerCase().includes('osaias') ||
+    userEmail?.toLowerCase().includes('osaias') ||
+    userId?.toLowerCase() === 'osaiasbrito@gmail.com' ||
+    userEmail?.toLowerCase() === 'osaiasbrito@gmail.com';
+
+  if (isOsaias) {
+    uidsToMatch.add('osaiasbrito@gmail.com');
+    uidsToMatch.add('super_admin_osaiasbrito');
+  }
+
+  return Array.from(uidsToMatch).filter(Boolean);
+}
+
+export async function recordDeletedTombstones(
+  userId: string,
+  tableName: string,
+  recordIds: string[]
+) {
+  const cleanIds = Array.from(new Set(recordIds.map((r) => String(r || '').trim()).filter(Boolean)));
+  if (cleanIds.length === 0) return;
+
+  for (const recordId of cleanIds) {
+    try {
+      await db
+        .insert(deletedRecords)
+        .values({
+          id: `${tableName}:${recordId}`,
+          userId: userId || 'osaiasbrito@gmail.com',
+          tableName,
+          recordId,
+          deletedAt: new Date(),
+        })
+        .onConflictDoUpdate({
+          target: deletedRecords.id,
+          set: {
+            deletedAt: new Date(),
+          },
+        });
+    } catch (e) {
+      console.warn('Aviso ao registrar tombstone em deleted_records:', e);
+    }
+  }
+}
+
+async function getDeletedRecordSet(uidList: string[]): Promise<{
+  rows: Array<{ tableName: string; recordId: string; deletedAt: Date | null }>;
+  byTable: Map<string, Set<string>>;
+  allIds: Set<string>;
+}> {
+  const byTable = new Map<string, Set<string>>();
+  const allIds = new Set<string>();
+  if (uidList.length === 0) return { rows: [], byTable, allIds };
+
+  try {
+    const cond =
+      uidList.length === 1
+        ? eq(deletedRecords.userId, uidList[0])
+        : inArray(deletedRecords.userId, uidList);
+    const rows = await db
+      .select({
+        tableName: deletedRecords.tableName,
+        recordId: deletedRecords.recordId,
+        deletedAt: deletedRecords.deletedAt,
+      })
+      .from(deletedRecords)
+      .where(cond);
+
+    for (const row of rows) {
+      allIds.add(row.recordId);
+      if (!byTable.has(row.tableName)) {
+        byTable.set(row.tableName, new Set<string>());
+      }
+      byTable.get(row.tableName)!.add(row.recordId);
+    }
+    return { rows, byTable, allIds };
+  } catch (e) {
+    console.warn('Aviso ao consultar deleted_records:', e);
+    return { rows: [], byTable, allIds };
+  }
+}
 
 export interface SyncDataPayload {
   userId: string;
@@ -209,6 +297,7 @@ export async function getFullUserData(userId: string, userEmail?: string) {
       userBudgets,
       userAbatimentos,
       settings,
+      deletedInfo,
     ] = await Promise.all([
       db.select().from(salaries).where(filterCondition(salaries.userId)),
       db.select().from(extraIncomes).where(filterCondition(extraIncomes.userId)),
@@ -220,10 +309,24 @@ export async function getFullUserData(userId: string, userEmail?: string) {
       db.select().from(budgets).where(filterCondition(budgets.userId)),
       db.select().from(abatimentos).where(filterCondition(abatimentos.userId)),
       getUserSettings(userId),
+      getDeletedRecordSet(uidList),
     ]);
 
-    const purchaseMap = new Map((userInstallments || []).map((p) => [p.id, p]));
-    const mappedExpenses = userExpenses.map((exp) => {
+    const isDeletedRecord = (tableName: string, recordId: string) => {
+      return deletedInfo.byTable.get(tableName)?.has(recordId) || false;
+    };
+
+    const filteredInstallments = (userInstallments || []).filter(
+      (p) => !isDeletedRecord('installment_purchases', p.id)
+    );
+    const filteredExpenses = (userExpenses || []).filter(
+      (exp) =>
+        !isDeletedRecord('expenses', exp.id) &&
+        !(exp.installmentPurchaseId && isDeletedRecord('installment_purchases', exp.installmentPurchaseId))
+    );
+
+    const purchaseMap = new Map(filteredInstallments.map((p) => [p.id, p]));
+    const mappedExpenses = filteredExpenses.map((exp) => {
       const parent = exp.installmentPurchaseId ? purchaseMap.get(exp.installmentPurchaseId) : undefined;
       const rawCardId = exp.creditCardId || (exp as any).cardId || parent?.cardId || null;
       const rawCardName = exp.creditCardName || (exp as any).cardName || parent?.cardName || null;
@@ -269,18 +372,23 @@ export async function getFullUserData(userId: string, userEmail?: string) {
       };
     });
 
-    const combinedIncomes = userIncomes || [];
+    const combinedIncomes = (userIncomes || []).filter((i) => !isDeletedRecord('incomes', i.id));
 
     return {
-      salaries: userSalaries,
+      salaries: (userSalaries || []).filter((s) => !isDeletedRecord('salaries', s.id)),
       incomes: combinedIncomes,
       expenses: mappedExpenses,
-      creditCards: userCards,
-      paymentMethods: userMethods,
-      installmentPurchases: userInstallments,
-      categories: userCategories,
-      budgets: userBudgets,
-      abatimentos: userAbatimentos || [],
+      creditCards: (userCards || []).filter((c) => !isDeletedRecord('credit_cards', c.id)),
+      paymentMethods: (userMethods || []).filter((m) => !isDeletedRecord('payment_methods', m.id)),
+      installmentPurchases: filteredInstallments,
+      categories: (userCategories || []).filter((c) => !isDeletedRecord('categories', c.id)),
+      budgets: (userBudgets || []).filter((b) => !isDeletedRecord('budgets', b.id)),
+      abatimentos: (userAbatimentos || []).filter((a) => !isDeletedRecord('abatimentos', a.id)),
+      deletedRecords: deletedInfo.rows.map((r) => ({
+        tableName: r.tableName,
+        recordId: r.recordId,
+        deletedAt: r.deletedAt ? r.deletedAt.toISOString() : null,
+      })),
       settings,
     };
   } catch (error) {
@@ -311,9 +419,17 @@ export async function syncUserData(payload: SyncDataPayload) {
   if (!userId) throw new Error('userId obrigatório');
 
   try {
+    // Carrega tombstones para impedir que clientes/abas antigas ressuscitem registros já excluídos
+    const uidVariants = await getUserUidVariants(userId);
+    const deletedInfo = await getDeletedRecordSet(uidVariants);
+    const isTombstoned = (tableName: string, id: string) =>
+      deletedInfo.byTable.get(tableName)?.has(String(id)) || false;
+
     // 1. Categories
     if (payload.categories && Array.isArray(payload.categories)) {
-      const validCategories = payload.categories.filter((cat) => cat && cat.id);
+      const validCategories = payload.categories.filter(
+        (cat) => cat && cat.id && !isTombstoned('categories', cat.id)
+      );
       await processBatched(validCategories, 20, async (cat) => {
         await db
           .insert(categories)
@@ -347,7 +463,9 @@ export async function syncUserData(payload: SyncDataPayload) {
 
     // 2. Budgets
     if (payload.budgets && Array.isArray(payload.budgets)) {
-      const validBudgets = payload.budgets.filter((b) => b && b.id);
+      const validBudgets = payload.budgets.filter(
+        (b) => b && b.id && !isTombstoned('budgets', b.id)
+      );
       await processBatched(validBudgets, 20, async (b) => {
         await db
           .insert(budgets)
@@ -378,7 +496,9 @@ export async function syncUserData(payload: SyncDataPayload) {
 
     // 3. Salaries
     if (payload.salaries && Array.isArray(payload.salaries)) {
-      const validSalaries = payload.salaries.filter((sal) => sal && sal.id);
+      const validSalaries = payload.salaries.filter(
+        (sal) => sal && sal.id && !isTombstoned('salaries', sal.id)
+      );
       await processBatched(validSalaries, 20, async (sal) => {
         const salUpdatedAt = sal.updatedAt && !isNaN(new Date(sal.updatedAt).getTime())
           ? new Date(sal.updatedAt)
@@ -416,7 +536,9 @@ export async function syncUserData(payload: SyncDataPayload) {
 
     // 4. Incomes
     if (payload.incomes && Array.isArray(payload.incomes)) {
-      const validIncomes = payload.incomes.filter((inc) => inc && inc.id);
+      const validIncomes = payload.incomes.filter(
+        (inc) => inc && inc.id && !isTombstoned('incomes', inc.id)
+      );
       await processBatched(validIncomes, 20, async (inc) => {
         const incUpdatedAt = inc.updatedAt && !isNaN(new Date(inc.updatedAt).getTime())
           ? new Date(inc.updatedAt)
@@ -454,7 +576,9 @@ export async function syncUserData(payload: SyncDataPayload) {
 
     // 5. Credit Cards
     if (payload.creditCards && Array.isArray(payload.creditCards)) {
-      const validCards = payload.creditCards.filter((card) => card && card.id);
+      const validCards = payload.creditCards.filter(
+        (card) => card && card.id && !isTombstoned('credit_cards', card.id)
+      );
       await processBatched(validCards, 20, async (card) => {
         await db
           .insert(creditCards)
@@ -492,7 +616,9 @@ export async function syncUserData(payload: SyncDataPayload) {
 
     // 6. Payment Methods
     if (payload.paymentMethods && Array.isArray(payload.paymentMethods)) {
-      const validMethods = payload.paymentMethods.filter((pm) => pm && pm.id);
+      const validMethods = payload.paymentMethods.filter(
+        (pm) => pm && pm.id && !isTombstoned('payment_methods', pm.id)
+      );
       await processBatched(validMethods, 20, async (pm) => {
         await db
           .insert(customPaymentMethods)
@@ -524,7 +650,9 @@ export async function syncUserData(payload: SyncDataPayload) {
 
     // 7. Installment Purchases
     if (payload.installmentPurchases && Array.isArray(payload.installmentPurchases)) {
-      const validInstallments = payload.installmentPurchases.filter((inst) => inst && inst.id);
+      const validInstallments = payload.installmentPurchases.filter(
+        (inst) => inst && inst.id && !isTombstoned('installment_purchases', inst.id)
+      );
       await processBatched(validInstallments, 20, async (inst) => {
         await db
           .insert(installmentPurchases)
@@ -570,11 +698,21 @@ export async function syncUserData(payload: SyncDataPayload) {
 
     // 8. Expenses
     if (payload.expenses && Array.isArray(payload.expenses)) {
-      const validExpenses = payload.expenses.filter((exp) => exp && exp.id);
+      const validExpenses = payload.expenses.filter(
+        (exp) =>
+          exp &&
+          exp.id &&
+          !isTombstoned('expenses', exp.id) &&
+          !(exp.installmentPurchaseId && isTombstoned('installment_purchases', exp.installmentPurchaseId))
+      );
       await processBatched(validExpenses, 25, async (exp) => {
         const expUpdatedAt = exp.updatedAt && !isNaN(new Date(exp.updatedAt).getTime())
           ? new Date(exp.updatedAt)
           : new Date();
+        const rawCreatedAt = exp.createdAt || exp.serverCreatedAt;
+        const parsedCreatedAt = rawCreatedAt ? new Date(rawCreatedAt) : null;
+        const hasValidCreatedAt = Boolean(parsedCreatedAt && !isNaN(parsedCreatedAt.getTime()));
+        const expCreatedAt = hasValidCreatedAt ? (parsedCreatedAt as Date) : new Date();
         await db
           .insert(expenses)
           .values({
@@ -600,6 +738,7 @@ export async function syncUserData(payload: SyncDataPayload) {
             installmentPurchaseId: exp.installmentPurchaseId || null,
             notes: exp.notes || null,
             invoiceMonth: exp.invoiceMonth || null,
+            createdAt: expCreatedAt,
             updatedAt: expUpdatedAt,
           })
           .onConflictDoUpdate({
@@ -625,6 +764,9 @@ export async function syncUserData(payload: SyncDataPayload) {
               installmentPurchaseId: exp.installmentPurchaseId ? String(exp.installmentPurchaseId) : sql`expenses.installment_purchase_id`,
               notes: exp.notes !== undefined ? (exp.notes || null) : sql`expenses.notes`,
               invoiceMonth: exp.invoiceMonth ? String(exp.invoiceMonth) : sql`expenses.invoice_month`,
+              createdAt: hasValidCreatedAt
+                ? sql`LEAST(COALESCE(expenses.created_at, ${expCreatedAt}), ${expCreatedAt})`
+                : sql`COALESCE(expenses.created_at, ${expCreatedAt})`,
               updatedAt: expUpdatedAt,
             },
             setWhere: sql`${expenses.updatedAt} IS NULL OR ${expenses.updatedAt} <= ${expUpdatedAt}`,
@@ -639,7 +781,9 @@ export async function syncUserData(payload: SyncDataPayload) {
 
     // 10. Abatimentos e Adiantamentos
     if (payload.abatimentos && Array.isArray(payload.abatimentos)) {
-      const validAbatimentos = payload.abatimentos.filter((ab) => ab && ab.id);
+      const validAbatimentos = payload.abatimentos.filter(
+        (ab) => ab && ab.id && !isTombstoned('abatimentos', ab.id)
+      );
       await processBatched(validAbatimentos, 20, async (ab) => {
         await db
           .insert(abatimentos)
@@ -696,50 +840,72 @@ export async function deleteEntity(
   options?: { deleteFutureInstallments?: boolean; deleteAllInstallments?: boolean; userEmail?: string }
 ) {
   try {
+    const deletedIds: string[] = [id];
+    const tombstoneUserId = userId || options?.userEmail || 'osaiasbrito@gmail.com';
+
     switch (table) {
       case 'expenses': {
         const targetExpList = await withDbRetry(() =>
           db.select().from(expenses).where(eq(expenses.id, id))
         );
         const targetExp = targetExpList[0];
+        const deletedExpenseIds: string[] = [id];
+        const deletedPurchaseIds: string[] = [];
 
         if (targetExp && (options?.deleteFutureInstallments || options?.deleteAllInstallments)) {
           if (targetExp.installmentPurchaseId) {
             if (options.deleteAllInstallments || (targetExp.installmentNumber && targetExp.installmentNumber <= 1)) {
-              await withDbRetry(() =>
-                db.delete(expenses).where(eq(expenses.installmentPurchaseId, targetExp.installmentPurchaseId))
+              const deletedExps = await withDbRetry(() =>
+                db
+                  .delete(expenses)
+                  .where(eq(expenses.installmentPurchaseId, targetExp.installmentPurchaseId!))
+                  .returning({ id: expenses.id })
               );
+              deletedExps.forEach((d) => deletedExpenseIds.push(d.id));
               await withDbRetry(() =>
-                db.delete(installmentPurchases).where(eq(installmentPurchases.id, targetExp.installmentPurchaseId))
+                db.delete(installmentPurchases).where(eq(installmentPurchases.id, targetExp.installmentPurchaseId!))
               );
+              deletedPurchaseIds.push(targetExp.installmentPurchaseId);
             } else {
               // Excluir esta parcela e todas as parcelas futuras vinculadas
-              await withDbRetry(() =>
-                db.delete(expenses).where(
-                  and(
-                    eq(expenses.installmentPurchaseId, targetExp.installmentPurchaseId),
-                    sql`(${expenses.installmentNumber} >= ${targetExp.installmentNumber || 1} OR ${expenses.referenceMonth} >= ${targetExp.referenceMonth || ''} OR ${expenses.date} >= ${targetExp.date || ''})`
+              const deletedExps = await withDbRetry(() =>
+                db
+                  .delete(expenses)
+                  .where(
+                    and(
+                      eq(expenses.installmentPurchaseId, targetExp.installmentPurchaseId!),
+                      sql`(${expenses.installmentNumber} >= ${targetExp.installmentNumber || 1} OR ${expenses.referenceMonth} >= ${targetExp.referenceMonth || ''} OR ${expenses.date} >= ${targetExp.date || ''})`
+                    )
                   )
-                )
+                  .returning({ id: expenses.id })
               );
+              deletedExps.forEach((d) => deletedExpenseIds.push(d.id));
             }
           } else if (targetExp.isInstallment) {
             const baseDesc = targetExp.description.replace(/\s*\(\d+\/\d+\)\s*$/, '').trim();
             if (options.deleteAllInstallments || (targetExp.installmentNumber && targetExp.installmentNumber <= 1)) {
-              await withDbRetry(() =>
-                db.delete(expenses).where(
-                  sql`(${expenses.description} LIKE ${baseDesc + '%'} AND ${expenses.isInstallment} = true)`
-                )
-              );
-            } else {
-              await withDbRetry(() =>
-                db.delete(expenses).where(
-                  and(
-                    sql`(${expenses.description} LIKE ${baseDesc + '%'} AND ${expenses.isInstallment} = true)`,
-                    sql`(${expenses.installmentNumber} >= ${targetExp.installmentNumber || 1} OR ${expenses.referenceMonth} >= ${targetExp.referenceMonth || ''} OR ${expenses.date} >= ${targetExp.date || ''})`
+              const deletedExps = await withDbRetry(() =>
+                db
+                  .delete(expenses)
+                  .where(
+                    sql`(${expenses.description} LIKE ${baseDesc + '%'} AND ${expenses.isInstallment} = true)`
                   )
-                )
+                  .returning({ id: expenses.id })
               );
+              deletedExps.forEach((d) => deletedExpenseIds.push(d.id));
+            } else {
+              const deletedExps = await withDbRetry(() =>
+                db
+                  .delete(expenses)
+                  .where(
+                    and(
+                      sql`(${expenses.description} LIKE ${baseDesc + '%'} AND ${expenses.isInstallment} = true)`,
+                      sql`(${expenses.installmentNumber} >= ${targetExp.installmentNumber || 1} OR ${expenses.referenceMonth} >= ${targetExp.referenceMonth || ''} OR ${expenses.date} >= ${targetExp.date || ''})`
+                    )
+                  )
+                  .returning({ id: expenses.id })
+              );
+              deletedExps.forEach((d) => deletedExpenseIds.push(d.id));
             }
           } else {
             await withDbRetry(() =>
@@ -763,44 +929,66 @@ export async function deleteEntity(
               .limit(1);
             if (remaining.length === 0) {
               await db.delete(installmentPurchases).where(eq(installmentPurchases.id, targetExp.installmentPurchaseId));
+              deletedPurchaseIds.push(targetExp.installmentPurchaseId);
             }
           } catch {}
         }
+
+        await recordDeletedTombstones(tombstoneUserId, 'expenses', deletedExpenseIds);
+        if (deletedPurchaseIds.length > 0) {
+          await recordDeletedTombstones(tombstoneUserId, 'installment_purchases', deletedPurchaseIds);
+        }
+        deletedExpenseIds.forEach((d) => deletedIds.push(d));
+        deletedPurchaseIds.forEach((d) => deletedIds.push(d));
         break;
       }
       case 'salaries':
         await db.delete(salaries).where(eq(salaries.id, id));
+        await recordDeletedTombstones(tombstoneUserId, 'salaries', [id]);
         break;
       case 'incomes':
         await db.delete(extraIncomes).where(eq(extraIncomes.id, id));
+        await recordDeletedTombstones(tombstoneUserId, 'incomes', [id]);
         break;
       case 'abatimentos':
         await db.delete(abatimentos).where(eq(abatimentos.id, id));
+        await recordDeletedTombstones(tombstoneUserId, 'abatimentos', [id]);
         break;
       case 'credit_cards':
         await db.delete(creditCards).where(eq(creditCards.id, id));
+        await recordDeletedTombstones(tombstoneUserId, 'credit_cards', [id]);
         break;
       case 'payment_methods':
         await db.delete(customPaymentMethods).where(eq(customPaymentMethods.id, id));
+        await recordDeletedTombstones(tombstoneUserId, 'payment_methods', [id]);
         break;
       case 'categories':
         await db.delete(categories).where(eq(categories.id, id));
+        await recordDeletedTombstones(tombstoneUserId, 'categories', [id]);
         break;
       case 'budgets':
         await db.delete(budgets).where(eq(budgets.id, id));
+        await recordDeletedTombstones(tombstoneUserId, 'budgets', [id]);
         break;
-      case 'installment_purchases':
+      case 'installment_purchases': {
         await withDbRetry(() =>
           db.delete(installmentPurchases).where(eq(installmentPurchases.id, id))
         );
-        await withDbRetry(() =>
-          db.delete(expenses).where(eq(expenses.installmentPurchaseId, id))
+        const deletedExps = await withDbRetry(() =>
+          db.delete(expenses).where(eq(expenses.installmentPurchaseId, id)).returning({ id: expenses.id })
         );
+        const childIds = deletedExps.map((d) => d.id);
+        await recordDeletedTombstones(tombstoneUserId, 'installment_purchases', [id]);
+        if (childIds.length > 0) {
+          await recordDeletedTombstones(tombstoneUserId, 'expenses', childIds);
+          childIds.forEach((c) => deletedIds.push(c));
+        }
         break;
+      }
       default:
         throw new Error(`Tabela desconhecida: ${table}`);
     }
-    return { success: true, id, table };
+    return { success: true, id, table, deletedIds: Array.from(new Set(deletedIds)) };
   } catch (error) {
     console.error(`Database query failed deleting from ${table}:`, error);
     throw new Error(`Falha ao remover item da tabela ${table} no PostgreSQL`, { cause: error });
@@ -886,6 +1074,7 @@ export async function upsertAbatimento(userId: string, data: any) {
 
 export async function deleteAbatimentoRecord(userId: string, id: string) {
   await db.delete(abatimentos).where(and(eq(abatimentos.id, id), eq(abatimentos.userId, userId)));
+  await recordDeletedTombstones(userId || 'osaiasbrito@gmail.com', 'abatimentos', [id]);
   return { success: true, id };
 }
 

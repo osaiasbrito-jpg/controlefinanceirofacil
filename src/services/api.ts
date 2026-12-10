@@ -29,10 +29,14 @@ export const CLOUD_RUN_URL = typeof window !== 'undefined'
  */
 async function resilientFetch(path: string, options: RequestInit = {}): Promise<Response> {
   const currentOrigin = typeof window !== 'undefined' ? window.location.origin : '';
+  const isNetlify = typeof window !== 'undefined' && window.location.hostname.includes('netlify.app');
   const targetUrls: string[] = [];
 
   if (path.startsWith('http')) {
     targetUrls.push(path);
+  } else if (isNetlify && CLOUD_RUN_URL && CLOUD_RUN_URL !== currentOrigin) {
+    // No Netlify (hospedagem estática), envia todas as chamadas /api/* diretamente para o backend Cloud Run
+    targetUrls.push(`${CLOUD_RUN_URL}${path}`);
   } else {
     targetUrls.push(path);
     if (currentOrigin) {
@@ -44,12 +48,15 @@ async function resilientFetch(path: string, options: RequestInit = {}): Promise<
   }
 
   let lastError: any = null;
-  for (const url of targetUrls) {
+  for (let i = 0; i < targetUrls.length; i++) {
+    const url = targetUrls[i];
+    const hasMoreFallbacks = i < targetUrls.length - 1;
     try {
       const res = await fetch(url, options);
       const contentType = res.headers.get('content-type') || '';
-      // Se retornou HTML mas a requisição espera API/JSON (ex: fallback SPA no Netlify), ignora
-      if (contentType.includes('text/html') && (url.startsWith('/') || url.includes('netlify.app'))) {
+      const isStaticFallbackHost = url.startsWith('/') || url.includes('netlify.app');
+      // Ignora respostas HTML ou 404/405/não-JSON de hosts estáticos quando há fallback de backend disponível
+      if (hasMoreFallbacks && isStaticFallbackHost && (!contentType.includes('application/json') || res.status === 404 || res.status === 405)) {
         continue;
       }
       if (res.ok || res.status < 500) {
