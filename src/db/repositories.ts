@@ -380,6 +380,9 @@ export async function syncUserData(payload: SyncDataPayload) {
     if (payload.salaries && Array.isArray(payload.salaries)) {
       const validSalaries = payload.salaries.filter((sal) => sal && sal.id);
       await processBatched(validSalaries, 20, async (sal) => {
+        const salUpdatedAt = sal.updatedAt && !isNaN(new Date(sal.updatedAt).getTime())
+          ? new Date(sal.updatedAt)
+          : new Date();
         await db
           .insert(salaries)
           .values({
@@ -392,7 +395,7 @@ export async function syncUserData(payload: SyncDataPayload) {
             status: sal.status || 'RECEIVED',
             active: sal.active !== undefined ? Boolean(sal.active) : true,
             notes: sal.notes || null,
-            updatedAt: new Date(),
+            updatedAt: salUpdatedAt,
           })
           .onConflictDoUpdate({
             target: salaries.id,
@@ -404,8 +407,9 @@ export async function syncUserData(payload: SyncDataPayload) {
               status: sal.status || 'RECEIVED',
               active: sal.active !== undefined ? Boolean(sal.active) : true,
               notes: sal.notes || null,
-              updatedAt: new Date(),
+              updatedAt: salUpdatedAt,
             },
+            setWhere: sql`${salaries.updatedAt} IS NULL OR ${salaries.updatedAt} <= ${salUpdatedAt}`,
           });
       });
     }
@@ -414,6 +418,9 @@ export async function syncUserData(payload: SyncDataPayload) {
     if (payload.incomes && Array.isArray(payload.incomes)) {
       const validIncomes = payload.incomes.filter((inc) => inc && inc.id);
       await processBatched(validIncomes, 20, async (inc) => {
+        const incUpdatedAt = inc.updatedAt && !isNaN(new Date(inc.updatedAt).getTime())
+          ? new Date(inc.updatedAt)
+          : new Date();
         await db
           .insert(extraIncomes)
           .values({
@@ -426,7 +433,7 @@ export async function syncUserData(payload: SyncDataPayload) {
             referenceMonth: inc.referenceMonth || (inc.date ? inc.date.substring(0, 7) : null),
             status: inc.status || 'RECEIVED',
             notes: inc.notes || null,
-            updatedAt: new Date(),
+            updatedAt: incUpdatedAt,
           })
           .onConflictDoUpdate({
             target: extraIncomes.id,
@@ -438,8 +445,9 @@ export async function syncUserData(payload: SyncDataPayload) {
               referenceMonth: inc.referenceMonth || (inc.date ? inc.date.substring(0, 7) : null),
               status: inc.status,
               notes: inc.notes,
-              updatedAt: new Date(),
+              updatedAt: incUpdatedAt,
             },
+            setWhere: sql`${extraIncomes.updatedAt} IS NULL OR ${extraIncomes.updatedAt} <= ${incUpdatedAt}`,
           });
       });
     }
@@ -564,6 +572,9 @@ export async function syncUserData(payload: SyncDataPayload) {
     if (payload.expenses && Array.isArray(payload.expenses)) {
       const validExpenses = payload.expenses.filter((exp) => exp && exp.id);
       await processBatched(validExpenses, 25, async (exp) => {
+        const expUpdatedAt = exp.updatedAt && !isNaN(new Date(exp.updatedAt).getTime())
+          ? new Date(exp.updatedAt)
+          : new Date();
         await db
           .insert(expenses)
           .values({
@@ -589,7 +600,7 @@ export async function syncUserData(payload: SyncDataPayload) {
             installmentPurchaseId: exp.installmentPurchaseId || null,
             notes: exp.notes || null,
             invoiceMonth: exp.invoiceMonth || null,
-            updatedAt: new Date(),
+            updatedAt: expUpdatedAt,
           })
           .onConflictDoUpdate({
             target: expenses.id,
@@ -614,8 +625,9 @@ export async function syncUserData(payload: SyncDataPayload) {
               installmentPurchaseId: exp.installmentPurchaseId ? String(exp.installmentPurchaseId) : sql`expenses.installment_purchase_id`,
               notes: exp.notes !== undefined ? (exp.notes || null) : sql`expenses.notes`,
               invoiceMonth: exp.invoiceMonth ? String(exp.invoiceMonth) : sql`expenses.invoice_month`,
-              updatedAt: new Date(),
+              updatedAt: expUpdatedAt,
             },
+            setWhere: sql`${expenses.updatedAt} IS NULL OR ${expenses.updatedAt} <= ${expUpdatedAt}`,
           });
       });
     }
@@ -878,7 +890,10 @@ export async function deleteAbatimentoRecord(userId: string, id: string) {
 }
 
 export async function updateExpenseInPostgresRepo(id: string, data: Partial<any>) {
-  const updateData: any = { updatedAt: new Date() };
+  const targetUpdatedAt = data.updatedAt && !isNaN(new Date(data.updatedAt).getTime())
+    ? new Date(data.updatedAt)
+    : new Date();
+  const updateData: any = { updatedAt: targetUpdatedAt };
   if (data.status !== undefined) updateData.status = String(data.status);
   if (data.description !== undefined) updateData.description = String(data.description);
   if (data.amount !== undefined) updateData.amount = Number(data.amount);

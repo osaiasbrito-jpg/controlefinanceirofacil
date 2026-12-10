@@ -505,7 +505,25 @@ export const FinanceProvider: React.FC<{ children: ReactNode }> = ({ children })
             if (!deletedRecordIdsRef.current.has(e.id)) map.set(e.id, e);
           });
           list.forEach((e) => {
-            if (!deletedRecordIdsRef.current.has(e.id)) map.set(e.id, e);
+            if (deletedRecordIdsRef.current.has(e.id)) return;
+            const existing = map.get(e.id);
+            const recentStatus = recentStatusUpdatesRef.current.get(e.id);
+            const hasRecentStatus = Boolean(
+              recentStatus && Date.now() - recentStatus.timestamp < 15 * 60 * 1000
+            );
+            const existingTime = existing?.updatedAt ? new Date(existing.updatedAt).getTime() : 0;
+            const incomingTime = e.updatedAt ? new Date(e.updatedAt).getTime() : 0;
+
+            if (existing && existingTime > incomingTime + 1000) {
+              // Preserva atualização local mais recente contra snapshot atrasado/em cache
+              return;
+            }
+
+            if (hasRecentStatus && recentStatus) {
+              map.set(e.id, { ...e, status: recentStatus.status });
+            } else {
+              map.set(e.id, e);
+            }
           });
           return Array.from(map.values());
         });
@@ -884,16 +902,28 @@ export const FinanceProvider: React.FC<{ children: ReactNode }> = ({ children })
 
             const existing = map.get(pgExp.id);
             if (!existing) {
-              map.set(pgExp.id, formatted);
+              const recentStatus = recentStatusUpdatesRef.current.get(pgExp.id);
+              const hasRecentStatus = Boolean(
+                recentStatus && Date.now() - recentStatus.timestamp < 15 * 60 * 1000
+              );
+              const finalFormatted = hasRecentStatus && recentStatus
+                ? { ...formatted, status: recentStatus.status }
+                : formatted;
+              map.set(pgExp.id, finalFormatted);
               hasChange = true;
               if (currentUser?.uid && !isDemoUser) {
-                setDoc(doc(db, 'expenses', formatted.id), sanitizeData(formatted), { merge: true }).catch(() => {});
+                setDoc(doc(db, 'expenses', finalFormatted.id), sanitizeData(finalFormatted), { merge: true }).catch(() => {});
               }
             } else {
               const existingTime = new Date(existing.updatedAt || 0).getTime();
               const pgTime = new Date(pgExp.updatedAt || 0).getTime();
-              // Se o registro local for mais recente (ex: editado pelo usuário nesta sessão), preservar os dados locais
-              const useLocal = existingTime > pgTime;
+              const recentStatus = recentStatusUpdatesRef.current.get(pgExp.id);
+              const hasRecentStatus = Boolean(
+                recentStatus && Date.now() - recentStatus.timestamp < 15 * 60 * 1000
+              );
+              // Se houver alteração recente na sessão OU se o registro Firestore/local for mais novo, preservar local!
+              const pgIsStrictlyNewer = !hasRecentStatus && pgTime > existingTime + 1000;
+              const useLocal = hasRecentStatus || !pgIsStrictlyNewer;
               const base = useLocal ? formatted : existing;
               const override = useLocal ? existing : formatted;
 
@@ -918,12 +948,9 @@ export const FinanceProvider: React.FC<{ children: ReactNode }> = ({ children })
                 : (override.paymentMethod || base.paymentMethod);
               const isCard = mergedPaymentMethod === 'CARTAO_CREDITO';
 
-              const recentStatus = recentStatusUpdatesRef.current.get(pgExp.id);
               let finalStatus = override.status || base.status;
-              if (recentStatus && (Date.now() - recentStatus.timestamp < 15 * 60 * 1000)) {
+              if (hasRecentStatus && recentStatus) {
                 finalStatus = recentStatus.status;
-              } else if (existing?.status === 'PAGA' && override.status === 'PENDENTE' && useLocal) {
-                finalStatus = 'PAGA';
               }
 
               // Merge seguro e não destrutivo: dados preexistentes nunca são apagados
@@ -959,9 +986,13 @@ export const FinanceProvider: React.FC<{ children: ReactNode }> = ({ children })
               ) {
                 map.set(pgExp.id, merged);
                 hasChange = true;
-                if (currentUser?.uid && !isDemoUser) {
+                // Só grava no Firestore quando o PostgreSQL for comprovadamente mais recente!
+                if (pgIsStrictlyNewer && currentUser?.uid && !isDemoUser) {
                   setDoc(doc(db, 'expenses', formatted.id), sanitizeData(merged), { merge: true }).catch(() => {});
                 }
+              } else if (existingTime > pgTime + 1000 && existing.status !== pgExp.status && currentUser && !isDemoUser) {
+                // Firestore está mais recente que o PostgreSQL: atualiza PostgreSQL em background para curar dessincronização
+                updateExpenseInPostgres(existing.id, { status: existing.status, updatedAt: existing.updatedAt }, token).catch(() => {});
               }
             }
           });
@@ -1719,6 +1750,7 @@ export const FinanceProvider: React.FC<{ children: ReactNode }> = ({ children })
     }
 
     // Atualização otimista no estado local para garantir que a UI e a sincronização em segundo plano nunca percam dados
+    const existingExpense = expenses.find((e) => e.id === id);
     setExpenses((prev) =>
       prev.map((e) => (e.id === id ? { ...e, ...data, updatedAt: nowIso } : e))
     );
@@ -1728,13 +1760,20 @@ export const FinanceProvider: React.FC<{ children: ReactNode }> = ({ children })
     }
 
     if (currentUser?.uid && !isDemoUser) {
-      setDoc(
-        doc(db, 'expenses', id),
-        sanitizeData({ ...data, updatedAt: nowIso, serverUpdatedAt: serverTimestamp() }),
-        { merge: true }
-      ).catch((err) => {
-        console.warn('Aviso ao salvar no Firestore:', err);
-      });
+      try {
+        await setDoc(
+          doc(db, 'expenses', id),
+          sanitizeData({
+            userId: existingExpense?.userId || currentUser.uid,
+            ...data,
+            updatedAt: nowIso,
+            serverUpdatedAt: serverTimestamp(),
+          }),
+          { merge: true }
+        );
+      } catch (err) {
+        console.warn('Aviso ao salvar despesa no Firestore:', err);
+      }
     }
 
     // Atualização direta e imediata no PostgreSQL para garantia total de persistência
@@ -1954,13 +1993,18 @@ export const FinanceProvider: React.FC<{ children: ReactNode }> = ({ children })
 
     if (!isDemoUser) {
       try {
+        const expenseById = new Map<string, Expense>(expenses.map((e) => [e.id, e]));
         for (let i = 0; i < expenseIds.length; i += 300) {
           const chunk = expenseIds.slice(i, i + 300);
           const batch = writeBatch(db);
           for (const expId of chunk) {
+            const existingExp = expenseById.get(expId);
             batch.set(
               doc(db, 'expenses', expId),
               sanitizeData({
+                ...(existingExp?.userId || currentUser?.uid
+                  ? { userId: existingExp?.userId || currentUser?.uid }
+                  : {}),
                 status: targetStatus,
                 updatedAt: nowIso,
                 serverUpdatedAt: serverTimestamp(),
@@ -2088,25 +2132,10 @@ export const FinanceProvider: React.FC<{ children: ReactNode }> = ({ children })
 
     if (targetExpenses.length === 0) return;
 
-    if (isDemoUser) {
-      const targetIds = new Set(targetExpenses.map((e) => e.id));
-      const nowIso = new Date().toISOString();
-      setExpenses((prev) =>
-        prev.map((e) => (targetIds.has(e.id) ? { ...e, status: targetStatus, updatedAt: nowIso } : e))
-      );
-      return;
-    }
-
-    const batch = writeBatch(db);
-    const nowIso = new Date().toISOString();
-    for (const exp of targetExpenses) {
-      batch.update(doc(db, 'expenses', exp.id), {
-        status: targetStatus,
-        updatedAt: nowIso,
-        serverUpdatedAt: serverTimestamp(),
-      });
-    }
-    await batch.commit();
+    await updateMultipleExpensesStatus(
+      targetExpenses.map((e) => e.id),
+      targetStatus
+    );
   };
 
   const markAllMethodExpensesStatus = async (
@@ -2120,25 +2149,10 @@ export const FinanceProvider: React.FC<{ children: ReactNode }> = ({ children })
 
     if (targetExpenses.length === 0) return;
 
-    if (isDemoUser) {
-      const targetIds = new Set(targetExpenses.map((e) => e.id));
-      const nowIso = new Date().toISOString();
-      setExpenses((prev) =>
-        prev.map((e) => (targetIds.has(e.id) ? { ...e, status: targetStatus, updatedAt: nowIso } : e))
-      );
-      return;
-    }
-
-    const batch = writeBatch(db);
-    const nowIso = new Date().toISOString();
-    for (const exp of targetExpenses) {
-      batch.update(doc(db, 'expenses', exp.id), {
-        status: targetStatus,
-        updatedAt: nowIso,
-        serverUpdatedAt: serverTimestamp(),
-      });
-    }
-    await batch.commit();
+    await updateMultipleExpensesStatus(
+      targetExpenses.map((e) => e.id),
+      targetStatus
+    );
   };
 
   // Installment Purchases with automatic month distribution & cents precision
