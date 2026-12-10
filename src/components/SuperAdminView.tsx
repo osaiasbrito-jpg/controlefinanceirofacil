@@ -34,6 +34,7 @@ import {
 import { useAuth } from '../context/AuthContext';
 import { formatCurrency, formatDateBR } from '../utils/formatters';
 import { PaymentGatewaySettings } from '../types';
+import { resilientFetch } from '../services/api';
 
 export const SuperAdminView: React.FC = () => {
   const {
@@ -58,7 +59,7 @@ export const SuperAdminView: React.FC = () => {
   const checkDb = async () => {
     setCheckingDb(true);
     try {
-      const res = await fetch('/api/health/db');
+      const res = await resilientFetch('/api/health/db?_t=' + Date.now());
       const data = await res.json();
       setDbHealth(data);
     } catch (err: any) {
@@ -77,7 +78,7 @@ export const SuperAdminView: React.FC = () => {
   const fetchMovimentoStatus = async () => {
     setLoadingMovimento(true);
     try {
-      const res = await fetch('/api/movimento/status');
+      const res = await resilientFetch('/api/movimento/status?_t=' + Date.now());
       const data = await res.json();
       setMovimentoStatus(data);
     } catch (err: any) {
@@ -90,7 +91,7 @@ export const SuperAdminView: React.FC = () => {
   const handleLancarMovimento = async () => {
     setLoadingMovimento(true);
     try {
-      const res = await fetch('/api/movimento/lancar', {
+      const res = await resilientFetch('/api/movimento/lancar', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ force: true, descricao: 'Disparo manual via Painel Super Usuário' }),
@@ -109,7 +110,7 @@ export const SuperAdminView: React.FC = () => {
   const handleLancarTesteMeiaNoite = async () => {
     setLoadingMovimento(true);
     try {
-      const res = await fetch('/api/movimento/lancar-teste-meia-noite', {
+      const res = await resilientFetch('/api/movimento/lancar-teste-meia-noite', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -130,7 +131,7 @@ export const SuperAdminView: React.FC = () => {
   const handleApagarMovimento = async () => {
     setLoadingMovimento(true);
     try {
-      const res = await fetch('/api/movimento/apagar', {
+      const res = await resilientFetch('/api/movimento/apagar', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ forceAll: true }),

@@ -27,7 +27,7 @@ export const CLOUD_RUN_URL = typeof window !== 'undefined'
  * Se o host atual for Netlify ou se a resposta for HTML (fallback SPA estático do Netlify),
  * tenta caminhos relativos e URLs de serviço disponíveis de forma segura.
  */
-async function resilientFetch(path: string, options: RequestInit = {}): Promise<Response> {
+export async function resilientFetch(path: string, options: RequestInit = {}): Promise<Response> {
   const currentOrigin = typeof window !== 'undefined' ? window.location.origin : '';
   const isNetlify = typeof window !== 'undefined' && window.location.hostname.includes('netlify.app');
   const targetUrls: string[] = [];

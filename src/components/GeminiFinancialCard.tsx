@@ -16,6 +16,7 @@ import {
 import { useFinance } from '../context/FinanceContext';
 import { formatCurrency, getMonthName } from '../utils/formatters';
 import { GeminiFinancialAnalysis } from '../types';
+import { resilientFetch } from '../services/api';
 
 export const GeminiFinancialCard: React.FC = () => {
   const {
@@ -102,7 +103,7 @@ export const GeminiFinancialCard: React.FC = () => {
         installmentsCount: installmentPurchases.length,
       };
 
-      const response = await fetch('/api/gemini/analyze-expenses', {
+      const response = await resilientFetch('/api/gemini/analyze-expenses', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',

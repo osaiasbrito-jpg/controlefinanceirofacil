@@ -12,6 +12,7 @@ import {
   AlertTriangle,
 } from 'lucide-react';
 import { formatDateBR } from '../utils/formatters';
+import { resilientFetch } from '../services/api';
 
 interface DatabaseTestModalProps {
   isOpen: boolean;
@@ -35,7 +36,7 @@ export interface DbHealthResult {
 export const testDatabaseConnection = async (): Promise<DbHealthResult> => {
   const startTime = performance.now();
   try {
-    const res = await fetch('/api/health/db?_t=' + Date.now(), {
+    const res = await resilientFetch('/api/health/db?_t=' + Date.now(), {
       method: 'GET',
     });
     const endTime = performance.now();
@@ -260,16 +261,34 @@ export const DatabaseTestModal: React.FC<DatabaseTestModalProps> = ({ isOpen, on
               )}
 
               {/* Status da Rotina Movimento (Keep-Alive) */}
-              <div className="p-3 bg-emerald-50/70 border border-emerald-200/80 rounded-2xl flex items-center justify-between text-xs">
+              <div
+                className={`p-3 rounded-2xl flex items-center justify-between text-xs border ${
+                  isSuccess
+                    ? 'bg-emerald-50/70 border-emerald-200/80'
+                    : 'bg-slate-50 border-slate-200/80'
+                }`}
+              >
                 <div className="flex items-center gap-2.5">
-                  <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse shrink-0"></span>
+                  <span
+                    className={`w-2.5 h-2.5 rounded-full shrink-0 ${
+                      isSuccess ? 'bg-emerald-500 animate-pulse' : 'bg-slate-400'
+                    }`}
+                  ></span>
                   <div>
-                    <span className="font-bold text-emerald-900 block">Tabela Movimento (Keep-Alive Automático)</span>
-                    <span className="text-[11px] text-emerald-700">Lançamento diário às 08h e remoção diária às 20h (Horário de Brasília)</span>
+                    <span className={`font-bold block ${isSuccess ? 'text-emerald-900' : 'text-slate-700'}`}>
+                      Tabela Movimento (Keep-Alive Automático)
+                    </span>
+                    <span className={`text-[11px] ${isSuccess ? 'text-emerald-700' : 'text-slate-500'}`}>
+                      Lançamento diário às 08h e remoção diária às 20h (Horário de Brasília)
+                    </span>
                   </div>
                 </div>
-                <span className="text-[10px] font-black uppercase tracking-wider px-2 py-0.5 bg-emerald-200/70 text-emerald-900 rounded-lg shrink-0">
-                  Ativo
+                <span
+                  className={`text-[10px] font-black uppercase tracking-wider px-2 py-0.5 rounded-lg shrink-0 ${
+                    isSuccess ? 'bg-emerald-200/70 text-emerald-900' : 'bg-slate-200 text-slate-600'
+                  }`}
+                >
+                  {isSuccess ? 'Ativo' : 'Aguardando'}
                 </span>
               </div>
             </div>
